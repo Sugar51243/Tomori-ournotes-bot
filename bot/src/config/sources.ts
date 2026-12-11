@@ -35,6 +35,13 @@ export interface DataSourceProfile {
 
 /** 内置数据源档案表: 键为 .env 里 DATA_SOURCE / BACKUP_SOURCE 用的模式名 */
 export const DATA_SOURCES: Readonly<Record<string, DataSourceProfile>> = {
+    /**
+     * moenotes / bdon.moe：规范化 URL 布局的基准源，也是恒定最终兜底。
+     * 公开接口：rankd 游戏数据 `https://api.bdon.moe/api/v1/{server}/…`（活动/曲榜/积分榜）、
+     * master 表与版本 `https://metadata.bdon.moe`、素材 `https://assets.bdon.moe`、
+     * 谱面效率 `https://storage.bdon.moe/moenotes/music-data/music-data.json`。
+     * 接入/扩展规范见 bot/doc/upstream.md。
+     */
     'bdon.moe': {
         layout: 'bdon',
         roles: ['meta', 'asset', 'gameApi', 'site', 'musicData', 'chartSite'],

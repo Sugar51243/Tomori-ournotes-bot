@@ -78,7 +78,9 @@ export interface CharacterRow {
 export interface MemberCardRow {
     id: number;
     assetID: number;
+    /** 上游命名有误导: 这里是**角色名** */
     nameTextID: string;
+    /** 这里才是**卡片名**(主标题) */
     subtitleTextID: string;
     characterID: number;
     rarity: number;          // 2=R 3=SR 4=SSR
@@ -125,8 +127,11 @@ export interface GachaPrizeRow {
 export interface SupportCardRow {
     id: number;
     assetID: number;
+    /** 上游命名有误导: 这里是**角色名** */
     nameTextID: string;
+    /** 上游命名为 description, 内容其实是 `SupportSubtitle_*` —— **卡片名**(主标题) */
     descriptionTextID: string;
+    /** 留影日记, 卡片详情里的简介段 */
     diaryTextID: string;
     characterIDs: number[];
     rarity: number;
@@ -213,7 +218,7 @@ export interface EventRow {
     endAt: string;
     /** 展示用结束时间(比 endAt 晚, 用于结算展示) */
     displayEndAt: string;
-    /** 活动种类; 实测只有 jp 有数据且当前仅观测到 1 */
+        /** 活动种类: 1=挑战live, 2=试炼live(2026-12 新增, 仅观测到这两种) */
     eventType: number;
     /** 活动道具 -> MasterItem */
     eventItemId: number;
@@ -315,6 +320,93 @@ export interface EventAchievementRewardRow {
     eventId: number;
     eventPoint: number;
     rewardIds: number[];
+    [key: string]: unknown;
+}
+
+/**
+ * 试炼曲(MasterTryMusic): 试炼活动的三首专用曲。
+ *
+ * 与挑战曲(MasterChallengeMusic)是**两张不同的表**：试炼活动没有挑战曲，
+ * 但试炼任务与「试炼曲总分」都只认这几首。字段口径与 ChallengeMusicRow 一致。
+ */
+export interface TryMusicRow {
+    id: number;
+    eventId: number;
+    liveMusicId: number;
+    liveMusicType: number;
+    [key: string]: unknown;
+}
+
+/**
+ * 试炼任务(MasterTryMission): 15 层 × 8 项 = 120 条。
+ *
+ * `level` 1..15；`tryType` 是该层的第几种任务(1..8，跨层稳定)；
+ * `isEx` 标出 EX 层(本活动为 11..15)。条件文本是带占位符的模板
+ * (`descriptionTextId` → MasterText)，数值在 achievementCount / value / musicLevel 等字段里。
+ */
+export interface TryMissionRow {
+    id: number;
+    eventId: number;
+    /** 任务条件类型(99=得分, 156=LIFE, 157=判定以下次数, 77/158=连击, 123=击奏得分, 160/161/162=击奏区间) */
+    missionType: number;
+    /** MasterText 里的条件模板 id(含 {AchievementCount} 等占位符) */
+    descriptionTextId: string;
+    /** 层号 1..15 */
+    level: number;
+    /** 层内任务序号 1..8 */
+    tryType: number;
+    /** 条件阈值(得分/次数/连击数等) */
+    achievementCount: number;
+    value: number;
+    isEx: boolean;
+    /** 是否只认试炼曲 */
+    isTryMusicOnly: boolean;
+    /** 是否禁止助战 */
+    isAssistDisallowed: boolean;
+    /** 限定曲目类型(0 = 不限) */
+    liveMusicType: number;
+    /** 是否限定难度 */
+    useMusicDifficulty: boolean;
+    /** 限定难度(0=EZ 1=NM 2=HD 3=EX) */
+    musicDifficulty: number;
+    /** 限定谱面等级(0 = 不限) */
+    musicLevel: number;
+    /** 判定类型(3/4，用于「X 判定以下」模板占位) */
+    notesJudgement: number;
+    /** 限定乐队(0 = 不限) */
+    bandId: number;
+    /** 奖励条目 -> MasterMissionReward.id */
+    missionRewardIds: number[];
+    /** 该任务另给的活动点数 */
+    rewardEventPoint: number;
+    [key: string]: unknown;
+}
+
+/** 试炼层通关奖励(MasterTryLevelReward): 清完该层 8 项后给 rewardIds(MasterMissionReward) */
+export interface TryLevelRewardRow {
+    id: number;
+    eventId: number;
+    level: number;
+    rewardIds: number[];
+    [key: string]: unknown;
+}
+
+/** 试炼曲总分奖励(MasterTryMusicTotalScoreReward): 三首试炼曲总分达到 totalScore 给 rewardIds(MasterMissionReward) */
+export interface TryMusicTotalScoreRewardRow {
+    id: number;
+    eventId: number;
+    totalScore: number;
+    rewardIds: number[];
+    [key: string]: unknown;
+}
+
+/** 任务奖励条目(MasterMissionReward): 试炼任务/层奖励/总分奖励的 rewardIds 都指向这张表 */
+export interface MissionRewardRow {
+    id: number;
+    /** 1=道具 等(与 MasterReward 同口径) */
+    resourceType: number;
+    resourceId: number;
+    resourceCount: number;
     [key: string]: unknown;
 }
 

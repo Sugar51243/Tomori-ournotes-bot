@@ -5,8 +5,8 @@ import { logger } from '../../logger';
 import { CutoffBackend, CutoffRow, SQLITE_PENDING_KEY, UpsertMode, sanitizeRow } from './backend';
 
 /**
- * SQLite 榜线后端: MySQL 不可用时的回退存储, 同时充当"降级缓冲"
- * (MySQL 恢复后其中的数据会被幂等回灌)。
+ * SQLite 榜线后端: 数据库 API 不可用时的回退存储, 同时充当"降级缓冲"
+ * (数据库 API 恢复后其中的数据会被幂等回灌)。
  *
  * better-sqlite3 是原生模块, 这里做**惰性 try/catch 加载** —— 装不上/加载失败时
  * 优雅返回 undefined, 上层继续退到内存, 不影响进程启动。

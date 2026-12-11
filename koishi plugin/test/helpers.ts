@@ -17,7 +17,7 @@ import MockBot from '@koishijs/plugin-mock'
 import { HTTP } from '@koishijs/plugin-http'
 import type { Config } from '../src/index'
 import { apply, name } from '../src/index'
-import { DEFAULT_BACKEND_URL } from '../src/config'
+import { DEFAULT_BACKEND_URL, DEFAULT_WEB_URL } from '../src/config'
 
 export interface HttpCallOptions {
   method?: string
@@ -60,8 +60,10 @@ export type Responder = (request: RecordedRequest) => FakeResponse | Promise<Fak
 
 export interface TestApp {
   app: Context
-  /** 按顺序记录插件发出的每一个请求 */
+  /** 按顺序记录插件发出的每一个**业务**请求（不含启动探测的 GET /health） */
   requests: RecordedRequest[]
+  /** 启动探测打的 GET /health（见 src/features/webStatus.ts）；要断言探测行为时看它 */
+  healthRequests: RecordedRequest[]
   /** 只取某次请求的请求体，方便断言 */
   bodyOf: (index: number) => unknown
   /** 按 endpoint 后缀找第一个请求的请求体 */
@@ -71,6 +73,19 @@ export interface TestApp {
 
 export const TEST_BACKEND = 'http://backend.test'
 
+/** /health 的应答体；webPlatform 不传 = 不汇报这项（模拟不认识该字段的旧后端） */
+export function healthReply(webPlatform?: { connected: boolean, siteUrl: string }) {
+  return jsonSuccess({
+    ok: true,
+    defaultServer: 'tw',
+    servers: ['tw', 'jp', 'kr', 'en'],
+    regions: {},
+    playerGateway: false,
+    upTimeS: 1,
+    ...(webPlatform ? { webPlatform } : {}),
+  })
+}
+
 /** 构造一个只带假 http 的 Koishi 应用，并装上被测插件 */
 export async function createTestApp(
   responder: Responder,
@@ -78,9 +93,12 @@ export async function createTestApp(
 ): Promise<TestApp> {
   const app = new Context()
   const requests: RecordedRequest[] = []
+  const healthRequests: RecordedRequest[] = []
 
   const record = (request: RecordedRequest): Promise<FakeResponse> | FakeResponse => {
-    requests.push(request)
+    // 启动探测的 /health 单独归档：用例对业务请求的计数/下标断言保持干净
+    if (request.method === 'get' && request.url.endsWith('/health')) healthRequests.push(request)
+    else requests.push(request)
     return responder(request)
   }
 
@@ -122,14 +140,20 @@ export async function createTestApp(
     announcementStream: false,
     subscriptionFile: '',
     requestTimeout: 1000,
+    webURL: DEFAULT_WEB_URL,
     ...config,
   } as never)
 
   await app.start()
 
+  // 启动探测（src/features/webStatus.ts）的后续（解析结果 → 可能把「需要网页端」的指令降级）
+  // 要在用例发指令之前落定：假 http 立即 resolve，一个宏任务足够
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
   return {
     app,
     requests,
+    healthRequests,
     bodyOf: (index: number) => requests[index]?.data,
     // 返回**最近一次**匹配的请求体：同一个 app 会在多个用例间复用，
     // 取第一个会拿到上一个用例的陈旧请求
@@ -187,12 +211,14 @@ export async function createLiveApp(
     announcementStream: false,
     subscriptionFile: '',
     requestTimeout: 120_000,
+    webURL: DEFAULT_WEB_URL,
     ...config,
   } as never)
   await app.start()
   return {
     app,
     requests: [],
+    healthRequests: [],
     bodyOf: () => undefined,
     bodyFor: () => undefined,
     dispose: () => disposeApp(fork),
@@ -231,6 +257,34 @@ export async function isBackendCompatible(backendURL: string, timeoutMs = 5000):
     return Array.isArray(servers) && servers.includes('tw')
   } catch {
     return false
+  }
+}
+
+/**
+ * 后端有没有接入网页平台（集成测试用它决定账号包那几条要不要跑）。
+ *
+ * 判定与插件启动探测同一套规则（src/features/webStatus.ts）：只有后端**明确**报
+ * `connected: false` 才算没接；没这项字段的旧后端、或读不到响应体的情况一律按「已接入」——
+ * 那种环境下真指令仍然可用，用例该照跑。
+ */
+export async function webPlatformConnected(backendURL: string, timeoutMs = 5000): Promise<boolean> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const response = await fetch(`${backendURL.replace(/\/+$/, '')}/health`, { signal: controller.signal })
+    clearTimeout(timer)
+    let body: unknown
+    try {
+      body = await response.json()
+    } catch {
+      return true
+    }
+    const envelope = body as { data?: { webPlatform?: unknown }, webPlatform?: unknown }
+    const web = envelope?.data?.webPlatform ?? envelope?.webPlatform
+    if (typeof web !== 'object' || web === null) return true
+    return (web as { connected?: unknown }).connected !== false
+  } catch {
+    return true
   }
 }
 

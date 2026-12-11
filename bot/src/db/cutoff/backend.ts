@@ -89,7 +89,7 @@ export function rowKey(row: CutoffRow): string {
 
 /** meta 表键: MongoDB 旧数据已迁移完成(marker 记在当前后端里) */
 export const MONGO_MIGRATION_KEY = 'mongo_cutoffs_migrated_v1';
-/** meta 表键: SQLite 缓冲里有未回灌 MySQL 的数据 */
+/** meta 表键: SQLite 缓冲里有未回灌数据库 API 的数据 */
 export const SQLITE_PENDING_KEY = 'sqlite_pending_sync';
 
 interface MemoryPoint {
@@ -100,7 +100,7 @@ interface MemoryPoint {
 }
 
 /**
- * 进程内存兜底(MySQL 与 SQLite 都不可用时):
+ * 进程内存兜底(数据库 API 与 SQLite 都不可用时):
  * 功能照样能用, 只是重启会遗忘 —— 与迁移前的内存兜底行为逐字保持一致。
  * key = `${server}|${eventId}` -> (musicId|tier -> bucket -> 采样)
  */

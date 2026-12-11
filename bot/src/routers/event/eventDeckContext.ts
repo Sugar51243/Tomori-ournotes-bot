@@ -15,9 +15,11 @@ import { challengeSongIds } from '../../features/event/challengeSongs';
  * 点数与掉落都来自主数据（MasterLiveEventPoint / MasterLiveEventReward），
  * 所以是真实数值，不是估算。活动结束后上游仍会挂着旧活动，这里按「只取进行中」处理。
  *
- * 另附两样组卡器要用的东西：
+ * 另附组卡器要用的东西：
  * - `bonusBandIds`：本次活动加成涉及的乐队（自由live「活动乐队曲目」那组榜用它筛曲）；
- * - `challengeMusicIds`：活动挑战曲池（挑战live 只能用这几首；与 /eventRecommend 同口径）。
+ * - `challengeMusicIds`：活动挑战曲池（挑战live 只能用这几首；与 /eventRecommend 同口径）；
+ * - `eventType` / `trialMusicIds`：试炼活动（eventType=2）的试炼曲池。试炼活动没有挑战曲，
+ *   网页组卡器把 trialMusicIds 用于「最大出分」，与挑战活动的 challengeMusicIds 同一套算法。
  */
 const router = express.Router();
 
@@ -56,7 +58,10 @@ router.post(
                         challengeRewards: toRows(event.challengeRewards),
                         // 活动加成涉及的乐队 / 活动挑战曲池（组卡器的自由·活动乐队榜与挑战live 模式要用）
                         bonusBandIds: event.bonusBandIds,
-                        challengeMusicIds: await challengeSongIds(server, event.eventId).catch(() => []),
+                        challengeMusicIds: event.isTrial() ? [] : await challengeSongIds(server, event.eventId).catch(() => []),
+                        // 试炼活动（eventType=2）：没有挑战曲，组卡器把试炼曲用于「最大出分」
+                        eventType: event.eventType,
+                        trialMusicIds: event.trialSongIds,
                     },
                 });
                 return;

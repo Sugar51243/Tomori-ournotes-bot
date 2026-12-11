@@ -7,7 +7,7 @@ import { commandRoomList } from '../../features/station/roomList';
 /**
  * 车站列表图:
  * - 传了 `roomList` → 直接渲染这批(tsugu 兼容, 不查库)
- * - 没传 → 查本服务 MongoDB 的未过期房间
+ * - 没传 → 查数据库 API 的未过期房间
  */
 export const roomListRouter = express.Router();
 

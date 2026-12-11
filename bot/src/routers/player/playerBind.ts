@@ -11,7 +11,7 @@ import { commandBind, commandBindList, commandUnbind, commandUse } from '../../f
  * - /playerBind/bind    兑换绑定码(新增/更新一条绑定; 首个自动设为默认)
  * - /playerBind/list    列出全部绑定(标出默认)
  * - /playerBind/unbind  解绑(playerId 或列表序号)
- * - /playerBind/use     切换默认账号(不传 ID 的查玩家/b25/组卡/查名片用它)
+ * - /playerBind/use     切换默认账号(不传 ID 的玩家状态/发名片/b25/组卡用它)
  *
  * userId 与社区功能同一套弱鉴权(自报 QQ 号); 未启用数据库时由 app.ts 换成 404 占位。
  */

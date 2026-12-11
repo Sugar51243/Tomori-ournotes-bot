@@ -206,7 +206,7 @@ describe('连接的生命周期', () => {
 })
 
 describe('事件派发', () => {
-  it('收到公告后向该服的每个订阅频道各推一条，内容含抬头与图片', async () => {
+  it('收到公告后向该服的每个订阅频道各推一条，只发图片、不发文字抬头', async () => {
     const h = makeHarness([[TW, ['tw']], [JP, ['tw']]])
     h.manager.start()
     await flush()
@@ -217,8 +217,8 @@ describe('事件派发', () => {
     expect(h.sent).toHaveLength(2)
     expect(h.sent.map(s => s.target)).toEqual([TW, JP])
     const elements = h.sent[0].elements as Array<{ content?: string }>
-    expect(elements[0]).toEqual({ type: 'string', content: '【港澳台服】公告新增：版本更新公告' })
-    expect(elements[1]).toEqual({ type: 'base64', content: 'QUJD' })
+    // 标题已经画在公告详情图里，消息体只有图片
+    expect(elements).toEqual([{ type: 'base64', content: 'QUJD' }])
 
     h.manager.stop()
   })

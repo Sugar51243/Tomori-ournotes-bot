@@ -14,7 +14,7 @@ export interface FriendListQuery {
     compress?: boolean;
 }
 
-/** 交友列表入口: 查 Mongo 按更新时间倒序出图; 库不可用/为空返回提示字符串 */
+/** 交友列表入口: 查数据库 API 按更新时间倒序出图; 库不可用/为空返回提示字符串 */
 export async function commandFriendList(query: FriendListQuery = {}): Promise<Array<Buffer | string>> {
     const friends = await listFriendDocs();
     if (!friends) {

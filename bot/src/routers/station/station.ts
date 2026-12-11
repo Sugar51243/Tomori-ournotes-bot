@@ -7,7 +7,7 @@ import { commandQueryAllRooms, commandSubmitRoomNumber } from '../../features/st
  * 车站(房间号共享): 字段与语义对齐 tsugu 的 /station/*
  * - POST /station/submitRoomNumber  上传(同房号重复提交 = 刷新; tsugu 同样没有独立的"修改")
  * - GET|POST /station/queryAllRoom  返回未过期的房间 JSON
- * 与 tsugu 的差别: 存 MongoDB(TTL 索引自动清理), 不是进程内存。
+ * 与 tsugu 的差别: 存数据库 API(底层 MongoDB, TTL 索引自动清理), 不是进程内存。
  */
 const DB_DISABLED = '错误: 服务器未启用数据库';
 

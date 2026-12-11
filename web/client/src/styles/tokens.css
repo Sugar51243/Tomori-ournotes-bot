@@ -1,0 +1,145 @@
+/* ============================================================
+ * 设计令牌。所有颜色/间距/圆角都从这里取, 组件里不写死数值 ——
+ * 这样换主题、调间距都只改这一个文件。
+ * 默认深色(音乐游戏的观感), [data-theme="light"] 覆盖为浅色。
+ *
+ * ---- 断点约定（CSS 媒体查询里请用这三个，不要再随手写 520/620/700/820…）----
+ *   640px 以下：手机 —— 单列、藏次要信息（.hide-sm）、点按目标按触屏规则放大
+ *   900px 以下：移动端布局 —— 侧栏变抽屉（与 stores/ui.ts 的 MOBILE_MEDIA_QUERY 同源）
+ *   1100px 以下：大屏单列（编辑器这类"画布 + 属性面板"的页面收起右栏）
+ * 触屏的额外规则一律写在 `@media (pointer: coarse)` 里（例如点击目标抬到 34-42px）。
+ * ============================================================ */
+
+:root {
+    /* ---- 层次: 背景由深到浅 ---- */
+    --bg: #0e1120;
+    --bg-elev-1: #161a2e;
+    --bg-elev-2: #1e2340;
+    --bg-elev-3: #262c50;
+    --bg-hover: rgba(255, 255, 255, 0.05);
+    --bg-active: rgba(255, 255, 255, 0.09);
+    --bg-overlay: rgba(6, 8, 18, 0.72);
+
+    /* ---- 描边 ---- */
+    --border: #2b3157;
+    --border-strong: #3b4272;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+
+    /* ---- 文字 ---- */
+    --text: #e9ebf8;
+    --text-dim: #a7aecf;
+    --text-mute: #737aa3;
+    --text-inverse: #10131f;
+
+    /* ---- 主题色 ---- */
+    --accent: #ff6b9d;          /* 主色: 粉 */
+    --accent-hover: #ff8ab3;
+    --accent-soft: rgba(255, 107, 157, 0.14);
+    --accent-2: #57c8f5;        /* 副色: 青 */
+    --accent-3: #b388ff;        /* 三色: 紫 */
+    --on-accent: #1a0d14;
+
+    /* ---- 语义色 ---- */
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --info: var(--accent-2);
+    --info-soft: rgba(87, 200, 245, 0.14);
+
+    /* ---- 角色徽章 ---- */
+    --role-user: #8ea2c9;
+    --role-admin-low: #57c8f5;
+    --role-admin-high: #ffb454;
+
+    /* ---- 尺寸 ---- */
+    --radius-sm: 6px;
+    --radius: 10px;
+    --radius-lg: 16px;
+    --radius-pill: 999px;
+
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 24px;
+    --space-6: 32px;
+    --space-7: 48px;
+
+    --header-h: 56px;
+    --sidebar-w: 232px;
+    --content-max: 1180px;
+
+    /* ---- 字体 ---- */
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC',
+        'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif;
+    --font-mono: ui-monospace, 'Cascadia Code', 'SF Mono', Consolas, 'Liberation Mono', monospace;
+
+    --text-xs: 12px;
+    --text-sm: 13px;
+    --text-base: 14px;
+    --text-md: 15px;
+    --text-lg: 18px;
+    --text-xl: 22px;
+    --text-2xl: 28px;
+
+    /* ---- 阴影 ---- */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.45);
+    --shadow-focus: 0 0 0 3px var(--accent-soft);
+
+    /* ---- 层级 ---- */
+    --z-sidebar: 40;
+    --z-header: 50;
+    --z-dropdown: 60;
+    --z-overlay: 70;
+    --z-modal: 80;
+    --z-toast: 90;
+
+    --transition: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+[data-theme='light'] {
+    --bg: #f4f5fb;
+    --bg-elev-1: #ffffff;
+    --bg-elev-2: #f7f8fd;
+    --bg-elev-3: #eceefa;
+    --bg-hover: rgba(20, 24, 60, 0.045);
+    --bg-active: rgba(20, 24, 60, 0.08);
+    --bg-overlay: rgba(30, 34, 60, 0.42);
+
+    --border: #dfe2f2;
+    --border-strong: #c3c8e4;
+    --border-subtle: rgba(20, 24, 60, 0.07);
+
+    --text: #1b1f38;
+    --text-dim: #565d85;
+    --text-mute: #858cb0;
+    --text-inverse: #ffffff;
+
+    --accent: #e8407c;
+    --accent-hover: #d12f6b;
+    --accent-soft: rgba(232, 64, 124, 0.12);
+    --accent-2: #1791c4;
+    --accent-3: #7c4ddb;
+    --on-accent: #ffffff;
+
+    --ok: #16a34a;
+    --ok-soft: rgba(22, 163, 74, 0.12);
+    --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+    --info-soft: rgba(23, 145, 196, 0.12);
+
+    --role-user: #5a6b8a;
+    --role-admin-low: #1791c4;
+    --role-admin-high: #b45309;
+
+    --shadow-sm: 0 1px 2px rgba(30, 34, 60, 0.08);
+    --shadow: 0 4px 16px rgba(30, 34, 60, 0.1);
+    --shadow-lg: 0 12px 40px rgba(30, 34, 60, 0.16);
+}

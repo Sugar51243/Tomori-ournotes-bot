@@ -49,7 +49,7 @@ function envFloat(name: string, fallback: number): number {
     return Number.isFinite(v) ? v : fallback;
 }
 
-const port = envInt('PORT', 3000);
+const port = envInt('PORT', 3002);
 if (!Number.isFinite(port)) {
     console.error('[config] PORT is not a number');
     process.exit(1);
@@ -127,6 +127,12 @@ export const config = {
      */
     webPlatformBase: envStr('WEB_PLATFORM_BASE', 'http://127.0.0.1:3003').replace(/\/+$/, ''),
     webPlatformToken: envStr('WEB_PLATFORM_TOKEN', ''),
+    /**
+     * 网页平台的**对外网址**（给用户看的那个站点）—— 聊天文案里网页相关的报错/引导带上它。
+     * 与 webPlatformBase 分开: 那个是 bot 调 API 用的（常是 127.0.0.1, 群里点不了）。
+     * 留空 = 文案只说「网页」不带网址（自建部署不会被引到别人的域名）。
+     */
+    webSiteUrl: envStr('WEB_SITE_URL', '').replace(/\/+$/, ''),
     cacheDir: path.resolve(envStr('CACHE_DIR', './cache')),
     /**
      * 默认服务器回退链(逗号分隔; 首项即默认服)。
@@ -161,8 +167,6 @@ export const config = {
     friendsPerPage: envInt('FRIENDS_PER_PAGE', 30),
     /** 谱面预览的默认流速(范围固定 1.00~12.00); 请求未指定 noteSpeed/speed 时使用 */
     noteSpeedDefault: envFloat('NOTE_SPEED_DEFAULT', 7.5),
-    /** 渲染结果缓存上限(MB): 出图开销主要在 PNG 编码, 相同查询直接回缓存 */
-    renderCacheBytes: envInt('RENDER_CACHE_MB', 128) * 1024 * 1024,
     /** 已解码图片的缓存上限(MB): 避免每次出图都为上百张图走一遍磁盘缓存并重新解码 */
     imageCacheBytes: envInt('IMAGE_CACHE_MB', 64) * 1024 * 1024,
     maxConcurrencyPerHost: envInt('MAX_CONCURRENCY_PER_HOST', 4),

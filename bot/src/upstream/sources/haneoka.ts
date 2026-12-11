@@ -4,9 +4,12 @@ import { SourceFetchPlan } from './plan';
 /**
  * haneoka.org(BanG Dream! Our Notes 数据库)取数方式的翻译层(纯函数, 不发起请求)。
  *
+ * 公开接口文档: https://docs.haneoka.org/zh-cn/ ; OpenAPI: `/api/v1/openapi.json`。
+ *
  * 把「规范化 bdon 布局请求」翻译成该源的取数计划:
  * - 活动/曲榜排行(gameApi): `{base}/api/v1/{server}/...` → `{base}/api/v1/game/records/{region}/...`,
- *   响应形状与 bdon rankd 不同, 由 transform 现场换算(实测两者是**同一份数据**: 前 100 名逐条一致)
+ *   响应形状与 bdon rankd 不同, 由 transform 现场换算(实测两者是**同一份数据**: 前 100 名逐条一致);
+ *   新版记录接口还提供 `.../latest`(积分榜/总分榜/单曲榜的最新快照), 与 `.../ranking` 同形
  * - 玩家查询(site): `{site}/api/players/{server}/{id}` → `{base}/api/v1/game/records/{region}/players/{id}`,
  *   换算成站点公开接口的形状交由既有 normalize 消费
  * - 乐曲分析(musicData): storage 上的 music-data.json → `{base}/api/v1/servers/intl/song-meta`,
@@ -70,8 +73,12 @@ interface HaneokaEvent {
     id?: unknown;
     startAtMs?: unknown;
     endAtMs?: unknown;
+    displayEndAtMs?: unknown;
     status?: unknown;
+    /** 1=挑战live 2=试炼live（新活动模式）；旧快照可能没有 */
+    eventType?: unknown;
     pointRankingEnabled?: unknown;
+    totalRankingEnabled?: unknown;
     challenges?: HaneokaChallenge[];
 }
 
@@ -89,12 +96,16 @@ export function haneokaEventToRankd(data: Buffer, expectedEventId?: string): Buf
     }
     const out = {
         eventId: e.id,
-        // haneoka 的 current 不含活动种类; bot 侧展示用 masterdata 的 eventType, 这里留空即可
+        // 活动种类: haneoka 的新快照开始给 eventType；旧快照没有时留空，
+        // bot 侧展示仍会回退到 masterdata 的 eventType（试炼识别不依赖这里）
+        eventType: num(e.eventType),
         startAt: num(e.startAtMs),
         endAt: num(e.endAtMs),
+        displayEndAt: num(e.displayEndAtMs),
         // 阶段词表与 rankd 同族(实测 result; 未知值由 bot 的 parseEventPhase 判为「未知」保守放行)
         eventStatus: typeof e.status === 'string' ? e.status : undefined,
         pointRanking: { enabled: e.pointRankingEnabled === true },
+        totalRanking: { rankingEnabled: e.totalRankingEnabled === true },
         challengeRankings: (e.challenges ?? []).map(c => ({
             challengeMusicId: c.id,
             musicId: c.musicId,
@@ -109,24 +120,34 @@ interface HaneokaRankingRow {
     playerId?: unknown;
     profileId?: unknown;
     name?: unknown;
+    /** 曲榜/挑战曲榜的分数 */
     score?: unknown;
+    /** 超过 2^53 时的十进制字符串形式（docs 明确建议优先用它） */
+    scoreExact?: unknown;
+    /** 活动积分榜用的是 point 而不是 score */
+    point?: unknown;
     totalPower?: unknown;
     favoriteMemberCardId?: unknown;
 }
 
-/** 榜单(曲榜/挑战曲榜) → rankd `{players:[...]}` 形状(名次按数组顺序, 与 bot 的 toEntries 一致) */
+/** 榜单(曲榜/挑战曲榜/积分榜) → rankd `{players:[...]}` 形状(名次按数组顺序, 与 bot 的 toEntries 一致) */
 export function haneokaRankingToRankd(data: Buffer): Buffer {
     const body = JSON.parse(data.toString('utf8')) as { rows?: HaneokaRankingRow[]; error?: unknown };
     if (body?.error) throw new Error(`haneoka: ranking error body: ${JSON.stringify(body.error)}`);
-    const players = (Array.isArray(body?.rows) ? body.rows : []).map(r => ({
-        score: num(r.score),
-        playerData: {
-            id: str(r.playerId ?? r.profileId),
-            name: str(r.name),
-            favoriteMemberCard: { cardId: num(r.favoriteMemberCardId) }
-        },
-        highScoreDeck: { totalPower: num(r.totalPower) }
-    }));
+    const players = (Array.isArray(body?.rows) ? body.rows : []).map(r => {
+        // 优先 scoreExact（大数精度）；其次 score / point。三者都没有时按缺失处理（不要落成 0）。
+        const exact = num(r.scoreExact);
+        const score = exact ?? num(r.score) ?? num(r.point);
+        return {
+            score,
+            playerData: {
+                id: str(r.playerId ?? r.profileId),
+                name: str(r.name),
+                favoriteMemberCard: { cardId: num(r.favoriteMemberCardId) }
+            },
+            highScoreDeck: { totalPower: num(r.totalPower) }
+        };
+    });
     return Buffer.from(JSON.stringify({ players }));
 }
 
@@ -308,13 +329,32 @@ export function haneokaFetchPlan(canonicalUrl: string, role: SourceRole, profile
             const wanted = rest[1];
             return { url: `${base}/events/current`, transform: (d: Buffer) => haneokaEventToRankd(d, wanted) };
         }
-        if (rest[0] === 'events' && /^\d+$/.test(rest[1] ?? '') && rest[2] === 'challenges'
-            && /^\d+$/.test(rest[3] ?? '') && rest[4] === 'ranking' && rest.length === 5) {
-            return {
-                url: `${base}/events/${rest[1]}/challenges/${rest[3]}/ranking`,
-                transform: haneokaRankingToRankd,
-                deriveUpstreamAt: haneokaUpstreamAt
-            };
+        if (rest[0] === 'events' && /^\d+$/.test(rest[1] ?? '')) {
+            const eventId = rest[1];
+            // 单挑战曲榜 / 最新快照（docs: challenges/{id}/ranking 与 challenges/{id}/latest）
+            if (rest[2] === 'challenges' && /^\d+$/.test(rest[3] ?? '') && (rest[4] === 'ranking' || rest[4] === 'latest') && rest.length === 5) {
+                return {
+                    url: `${base}/events/${eventId}/challenges/${rest[3]}/${rest[4]}`,
+                    transform: haneokaRankingToRankd,
+                    deriveUpstreamAt: haneokaUpstreamAt
+                };
+            }
+            // 活动总分榜最新快照（events/{id}/total/latest）
+            if (rest[2] === 'total' && rest[3] === 'latest' && rest.length === 4) {
+                return {
+                    url: `${base}/events/${eventId}/total/latest`,
+                    transform: haneokaRankingToRankd,
+                    deriveUpstreamAt: haneokaUpstreamAt
+                };
+            }
+            // 活动积分榜（events/{id}/latest；只有开放积分榜的活动有）
+            if (rest[2] === 'latest' && rest.length === 3) {
+                return {
+                    url: `${base}/events/${eventId}/latest`,
+                    transform: haneokaRankingToRankd,
+                    deriveUpstreamAt: haneokaUpstreamAt
+                };
+            }
         }
         if (rest[0] === 'music' && /^\d+$/.test(rest[1] ?? '') && rest[2] === 'ranking' && rest.length === 3) {
             return {

@@ -20,7 +20,7 @@ const SORT_SQL: Record<ChartSort, string> = {
     notes: 'c.note_count DESC, c.updated_at DESC',
 };
 
-const LIST_COLUMNS = `c.id, c.music_id AS musicId, c.difficulty, c.title, c.song_title AS songTitle,
+const LIST_COLUMNS = `c.id, c.music_id AS musicId, c.difficulty, c.display_level AS displayLevel, c.title, c.song_title AS songTitle,
     c.song_artist AS songArtist, c.origin, c.cover_file AS coverFile,
     LEFT(COALESCE(c.description, ''), 240) AS description,
     c.note_count AS noteCount, c.audio_kind AS audioKind, c.status, c.post_id AS postId,
@@ -108,6 +108,8 @@ export interface CreateChartInput {
     description: string | null;
     chartData: string;
     noteCount: number;
+    /** 作者填的难度等级数字（像官谱的 Lv.25）；没填是 null */
+    displayLevel?: number | null;
     origin: 'official' | 'standalone';
     audioKind: 'upstream' | 'upload';
     audioFile: string | null;
@@ -119,13 +121,14 @@ export interface CreateChartInput {
 export async function create(input: CreateChartInput): Promise<number> {
     const result = await execute(
         `INSERT INTO web_charts
-            (author_id, music_id, difficulty, title, song_title, song_artist, description, chart_data, note_count,
+            (author_id, music_id, difficulty, display_level, title, song_title, song_artist, description, chart_data, note_count,
              origin, audio_kind, audio_file, audio_duration_ms, audio_sample_rate, cover_file)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
             input.authorId,
             input.musicId,
             input.difficulty,
+            input.displayLevel ?? null,
             input.title,
             input.songTitle,
             input.songArtist,
@@ -143,13 +146,15 @@ export async function create(input: CreateChartInput): Promise<number> {
     return result.insertId;
 }
 
-/** 局部更新。music_id/difficulty 不可改(改了就是另一首谱, 该新建) */
+/** 局部更新。music_id 不可改(改了就是另一首谱, 该新建)；difficulty 由调用方校验素材存在后再改 */
 export async function update(
     id: number,
     fields: {
         title?: string;
         songTitle?: string;
         songArtist?: string;
+        difficulty?: string;
+        displayLevel?: number | null;
         description?: string | null;
         chartData?: string;
         noteCount?: number;
@@ -169,6 +174,8 @@ export async function update(
     if (fields.title !== undefined) put('title', fields.title);
     if (fields.songTitle !== undefined) put('song_title', fields.songTitle);
     if (fields.songArtist !== undefined) put('song_artist', fields.songArtist);
+    if (fields.difficulty !== undefined) put('difficulty', fields.difficulty);
+    if (fields.displayLevel !== undefined) put('display_level', fields.displayLevel);
     if (fields.description !== undefined) put('description', fields.description);
     if (fields.chartData !== undefined) put('chart_data', fields.chartData);
     if (fields.noteCount !== undefined) put('note_count', fields.noteCount);

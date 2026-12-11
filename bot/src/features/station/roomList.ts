@@ -5,7 +5,7 @@ import { RoomView, normalizeStationTime } from '../types/Station';
 /**
  * 车站列表图的功能实现:
  * - 传了 `roomList` → 直接渲染这批(tsugu 兼容, 不查库)
- * - 没传 → 查本服务 MongoDB 的未过期房间
+ * - 没传 → 查数据库 API 的未过期房间
  */
 
 /** 校验并规整 tsugu 风格的 roomList 入参; 形状不对返回 undefined */

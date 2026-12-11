@@ -7,7 +7,6 @@ import {
 } from '../features/types/Keyword';
 import { callDbApiSoft, DbApiError } from './apiClient';
 import { normalizeSearchText, setKeywordOverlay, getBaseFuzzyConfig, FuzzySearchConfig } from '../search/fuzzySearch';
-import { bumpRenderEpoch } from '../renderEpoch';
 
 /**
  * 用户关键词的读写与检索接入。
@@ -246,7 +245,6 @@ export async function addKeyword(input: {
     }
 
     await ensureKeywordsLoaded(true);
-    bumpRenderEpoch();
     logger('keywords', `[${entityType} ${entityId}] +${keyword} by ${userId}`);
     return { ok: true, keyword };
 }
@@ -271,7 +269,6 @@ export async function removeKeyword(input: {
 
     if (res.removed > 0) {
         await ensureKeywordsLoaded(true);
-        bumpRenderEpoch();
         logger('keywords', `[${input.entityType} ${input.entityId}] -${input.keyword} by ${input.userId}`);
     }
     return { ok: true, removed: res.removed };

@@ -29,11 +29,6 @@ function evict(): void {
     }
 }
 
-/** 已解码图片缓存的占用统计(诊断用) */
-export function imageCacheStats(): { entries: number; mb: number } {
-    return { entries: entries.size, mb: Math.round(totalBytes / 1024 / 1024) };
-}
-
 /** 取已解码的图片; 取不到返回 undefined(调用方画占位块) */
 export async function imageFor(url: string, cacheKey: string): Promise<Image | undefined> {
     const hit = entries.get(cacheKey);

@@ -18,14 +18,6 @@ import { parseGameDate } from '../features/types/Gacha';
  * 本模块负责时间解析、命名与跨区域兜底。
  */
 
-/** 关联卡片键: 成员卡 `m:<id>` / 支援卡 `s:<id>`(两个 id 空间重叠, 必须带前缀) */
-export function cardKey(resourceType: number, resourceId: number): string | undefined {
-    if (!resourceId) return undefined;
-    if (resourceType === 2) return `m:${resourceId}`;
-    if (resourceType === 3) return `s:${resourceId}`;
-    return undefined;
-}
-
 export interface RelatedGacha {
     gachaId: number;
     name: string;
@@ -77,7 +69,7 @@ async function resolveName(textId: string, display: Server, source: Server): Pro
     return source === display ? name : regionFor(source).t(textId);
 }
 
-function gachaTile(server: Server, gachaId: number, name: string, bannerAssetName: string): RelatedGacha {
+function gachaTile(_server: Server, gachaId: number, name: string, bannerAssetName: string): RelatedGacha {
     const file = bannerAssetName.split('/').at(-1) || `gacha_${gachaId}`;
     return {
         gachaId,

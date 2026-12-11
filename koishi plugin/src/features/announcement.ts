@@ -103,15 +103,34 @@ export async function unsubscribeAnnouncements(
   return [h.text(`已关闭本会话 [${serversDisplay(wanted)}] 的公告推流\n当前订阅：${subscriptionSummary(remaining)}`)]
 }
 
+/**
+ * 「公告 <服务器…>」的订阅开关：给出的服务器**全部已订阅** → 退订这些；
+ * 否则订阅其中还没订的（已有的保持）。单服时就是「再发一次即退订」。
+ *
+ * 订阅时只把**缺的那些**交给 subscribeAnnouncements —— 它的回复会把入参当成
+ * 「本次订阅了什么」列出来，整份 wanted 传进去会让人以为重复订阅了已订的服。
+ */
+export async function toggleAnnouncements(
+  sub: SubscriptionContext,
+  key: ChannelKey,
+  servers: Server[],
+): Promise<h[]> {
+  if (!servers.length) return [h.text(MESSAGES.missingSubscribeServer)]
+  const wanted = normalizeServerList(servers)
+  const current = await currentSubscriptions(sub, key)
+  const added = wanted.filter(server => !current.includes(server))
+  return added.length
+    ? subscribeAnnouncements(sub, key, added)
+    : unsubscribeAnnouncements(sub, key, wanted)
+}
+
 /** 用法提示（`公告` 不带参数时用） */
 export function announcementUsage(): h[] {
   return [h.text([
-    '查询 Our Notes 游戏公告（四服务器相互独立）',
+    '查询 Our Notes 游戏公告',
     `服务器：${SERVER_LIST.join(' / ')}`,
-    '公告列表 [服务器] —— 出该服公告列表图',
-    '公告 <公告ID> [服务器] —— 出该条公告详情图',
-    '公告 最新 [服务器] —— 出该服最新一条公告的详情图',
-    '公告订阅 <服务器…> —— 订阅本会话的公告推流',
-    '公告退订 [服务器…] —— 退订（不带服务器则退订全部）',
+    '公告 <公告ID> [服务器] —— 出该条公告详情图（写 最新 出该服最新一条）',
+    '公告 all [服务器] —— 出该服公告列表图',
+    '公告 <服务器…> —— 订阅这些服的公告推流；已订阅时再发一次即退订',
   ].join('\n'))]
 }

@@ -24,7 +24,7 @@ const baseConfigs = new Map<Server, FuzzySearchConfig>();
 /**
  * 关键词覆盖层(全局, 与区域无关)。
  *
- * 用户关键词存在 MongoDB 里, 随时会变, 所以**绝不能写进磁盘索引缓存** ——
+ * 用户关键词存在数据库 API 里, 随时会变, 所以**绝不能写进磁盘索引缓存** ——
  * 否则 DB 一变就要让几十 KB 的索引失效重建。这里把它作为独立的一层,
  * 与基础索引合并后才交给 fuzzySearch()。
  */
@@ -80,7 +80,9 @@ export function resetFuzzyConfig(server?: Server): void {
         baseConfigs.clear();
         mergedConfigs.clear();
     }
-    for (const s of new Set([...baseConfigs.keys(), ...wholeNameIndexes.keys()])) rebuildWholeNameIndex(s);
+    for (const s of new Set([...baseConfigs.keys(), ...wholeNameIndexes.keys(), ...songWholeNameIndexes.keys()])) {
+        rebuildWholeNameIndex(s);
+    }
 }
 
 /**
@@ -102,6 +104,19 @@ export function normalizeSearchText(name: string): string {
 
 /** 归一化名字 -> 分类键与 id(整体同名规则用; 由 setFuzzyConfig 构建), 按区域分片 */
 const wholeNameIndexes = new Map<Server, Map<string, { type: string; id: string | number }[]>>();
+
+/**
+ * 基础索引里的**完整歌名**（归一化）-> 歌曲 id，按区域分片。
+ *
+ * 只用于「整串查询恰好等于一首歌的完整标题」的短路，解决全名查询被关联维度拆坏的问题：
+ * 「Keep on Riddim」里的 `on` 同时是活动名（…ones **on** Christmas Night / m**oon**）的子串，
+ * 走普通分词时会被当成活动关系，把结果缩到那几期活动的曲目，歌本身反而查不到。
+ *
+ * 与 `wholeNameIndexes` 分开的原因：乐团/角色整体同名优先（歌名与乐团名撞车时按乐团），
+ * 只有乐团/角色没命中时才按完整歌名短路；带筛选词的查询（"歌名 lv26"）整串不等于歌名，
+ * 仍走原来的分词路径。
+ */
+const songWholeNameIndexes = new Map<Server, Map<string, number[]>>();
 
 /** 用基础索引 + 关键词覆盖层重建某区域的「整体同名」索引 */
 function rebuildWholeNameIndex(server: Server): void {
@@ -126,7 +141,27 @@ function rebuildWholeNameIndex(server: Server): void {
     collect(getBaseFuzzyConfig(server), WHOLE_NAME_TYPES);
     collect(keywordOverlay, KEYWORD_WHOLE_NAME_TYPES);
     wholeNameIndexes.set(server, index);
-    logger('fuzzySearch', `[${server}] fuzzy config updated: ${Object.keys(getBaseFuzzyConfig(server)).join(', ')}, whole-name entries: ${index.size}`);
+
+    // 完整歌名短路索引：只收基础索引里的 songId 别名（关键词覆盖层已由上面的 collect 处理）
+    const songIndex = new Map<string, number[]>();
+    for (const [key, aliases] of Object.entries(getBaseFuzzyConfig(server)['songId'] ?? {})) {
+        const id = Number(key);
+        if (!Number.isFinite(id)) continue;
+        for (const alias of aliases) {
+            if (typeof alias !== 'string') continue;
+            const norm = normalizeSearchText(alias);
+            if (!norm) continue;
+            const list = songIndex.get(norm) ?? [];
+            if (!list.includes(id)) list.push(id);
+            songIndex.set(norm, list);
+        }
+    }
+    songWholeNameIndexes.set(server, songIndex);
+    logger(
+        'fuzzySearch',
+        `[${server}] fuzzy config updated: ${Object.keys(getBaseFuzzyConfig(server)).join(', ')}, ` +
+            `whole-name entries: ${index.size}, exact-song names: ${songIndex.size}`
+    );
 }
 
 /** 注入该区域的基础索引(fuzzyIndex 构建后调用), 同时重建整体同名索引 */
@@ -161,6 +196,34 @@ function extractLvNumber(str: string): number | null {
     return null;
 }
 
+/**
+ * 类型前缀 ID 的解析表：`event1` = 活动 1、`band3` = 乐团 3。
+ *
+ * 用户明确写出类型时，优先级高于同名实体（`event1` 不会再被当成某首歌的标题）。
+ * 兼容常见拼写/中英文前缀与可选分隔符（`event:1` / `event-1` / `event_1`）；
+ * `bank3` 是用户侧常见笔误，一并认成 bandId。
+ */
+const TYPE_ID_PREFIXES: Record<string, string> = {
+    band: 'bandId', bank: 'bandId', bandid: 'bandId', 乐团: 'bandId', 樂團: 'bandId', 乐队: 'bandId', 樂隊: 'bandId',
+    song: 'songId', music: 'songId', songid: 'songId', 歌曲: 'songId', 曲: 'songId',
+    character: 'characterId', char: 'characterId', characterid: 'characterId', 角色: 'characterId',
+    card: 'cardId', mcard: 'cardId', membercard: 'cardId', member: 'cardId', 卡片: 'cardId', 成员卡: 'cardId', 成員卡: 'cardId',
+    supportcard: 'supportCardId', scard: 'supportCardId', support: 'supportCardId', 支援卡: 'supportCardId', 留影: 'supportCardId', 留影卡: 'supportCardId',
+    event: 'eventId', eventid: 'eventId', 活动: 'eventId', 活動: 'eventId',
+    gacha: 'gachaId', gachaid: 'gachaId', 卡池: 'gachaId', 抽卡: 'gachaId',
+    stamp: 'stampId', stampid: 'stampId', 贴纸: 'stampId', 貼紙: 'stampId'
+};
+
+/** 解析 `event1` / `event:1` / `乐团3`；不是类型前缀 ID 返回 undefined */
+function parseTypeId(token: string): { type: string; id: number } | undefined {
+    const cleaned = token.trim().replace(/^["“”『』「」]+|["“”『』「」]+$/g, '');
+    const m = cleaned.match(/^([a-z]+|[一-鿿]+)[_:.\-：]?(\d{1,19})$/i);
+    if (!m) return undefined;
+    const type = TYPE_ID_PREFIXES[m[1].toLowerCase()];
+    const id = parseInt(m[2], 10);
+    return type && Number.isFinite(id) ? { type, id } : undefined;
+}
+
 function isValidRelationStr(_relationStr: string): boolean {
     const lessThanPattern = /^<\d+$/;
     const greaterThanPattern = /^>\d+$/;
@@ -179,17 +242,36 @@ function isValidRelationStr(_relationStr: string): boolean {
  * @param keyword 原始查询文本(支持引号分组)
  * @returns 匹配条件: 命中类型的 id 列表 + '_number' / 'songLevels' / '_relationStr' / '_all' 等过滤维度
  */
+/** 「全部」关键词：单独使用表示不加名称约束，由各端点返回该种类的全部实体 */
+const ALL_KEYWORDS = new Set(['all', '全部', '所有', '全体']);
+
 export function fuzzySearch(server: Server, keyword: string): FuzzySearchResult {
+    // 单独的 all / 全部：返回空 `_all` 哨兵（match() 见空 _all 即放行全部候选）
+    const bare = keyword.trim().replace(/^["“”『』「」]+|["“”『』「」]+$/g, '').toLowerCase();
+    if (ALL_KEYWORDS.has(bare)) return { _all: [] };
+
+    // 显式类型前缀 ID（`event1` / `band3`）优先于任何同名实体/歌名短路
+    const direct = parseTypeId(keyword);
+    if (direct) return { [direct.type]: [direct.id] };
+
     const fuzzyConfig = getFuzzyConfig(server);
+    const normalizedKeyword = normalizeSearchText(keyword);
     // 整体同名规则: 与乐团名/角色名完全同名时只按该分类查询, 不再分词、不做子串回退。
     // 否则 "Ave Mujica" 会被拆成 ave/mujica, 经 _all 子串回退误配 "unravel"(含 ave)。
-    const wholeName = wholeNameIndexes.get(server)?.get(normalizeSearchText(keyword));
+    const wholeName = wholeNameIndexes.get(server)?.get(normalizedKeyword);
     if (wholeName && wholeName.length > 0) {
         const matches: FuzzySearchResult = {};
         for (const { type, id } of wholeName) {
             (matches[type] ??= []).push(id);
         }
         return matches;
+    }
+    // 整串恰好等于一首歌的完整标题 → 直接按歌曲查。
+    // 必须在普通分词之前：像 "Keep on Riddim" 这种标题里的 on/the/of 会作为子串命中活动/乐团名，
+    // 被关联维度当成筛选条件，反而把歌本身筛掉。带筛选词的查询不会整串等于标题，不受影响。
+    const exactSong = songWholeNameIndexes.get(server)?.get(normalizedKeyword);
+    if (exactSong && exactSong.length > 0) {
+        return { songId: [...exactSong] };
     }
 
     //兼容引号
@@ -199,7 +281,13 @@ export function fuzzySearch(server: Server, keyword: string): FuzzySearchResult 
 
     const matches: { [key: string]: (string | number)[] } = {};
 
-    for (const keyword_org of keywordList) {
+    for (let tokenIndex = 0; tokenIndex < keywordList.length; tokenIndex++) {
+        let keyword_org = keywordList[tokenIndex];
+        // "event 1"：类型前缀与数字被空格分开时，合并成一个 token 再解析
+        if (TYPE_ID_PREFIXES[keyword_org.toLowerCase()] && /^\d{1,19}$/.test(keywordList[tokenIndex + 1] ?? '')) {
+            keyword_org = `${keyword_org}${keywordList[tokenIndex + 1]}`;
+            tokenIndex++;
+        }
         let matched = false;
         let keyword = keyword_org.toLowerCase();
 
@@ -216,6 +304,14 @@ export function fuzzySearch(server: Server, keyword: string): FuzzySearchResult 
         keyword = keyword.replace(/&lt;/g, '<');
         keyword = keyword.replace(/＞/g, '>');
         keyword = keyword.replace(/＜/g, '<');
+
+        // 多词查询里的类型前缀 ID（如 `MyGO event8` / `event8 lv26`）
+        const typed = parseTypeId(keyword);
+        if (typed) {
+            const list = (matches[typed.type] ??= []);
+            if (!list.includes(typed.id)) list.push(typed.id);
+            continue;
+        }
 
         const lvNumber = extractLvNumber(keyword);
         if (lvNumber !== null) {
@@ -394,8 +490,11 @@ export function match(matches: FuzzySearchResult, target: any, numberTypeKey: st
     // 多参数 = **同时满足**: 每个词都要出现, 任一没出现就整体不命中 ——
     // 「nnk ssr」= nnk 的结果 ∩ ssr 的结果, 而不是命中一个就返回。
     // (谁都命中不了的"死词"不在这里处理: 调用方按候选全集先把它剔掉, 见 search.ts 的 pruneDeadWords)
-    if (matches['_all'] !== undefined && matches['_all'].length > 0) {
+    if (matches['_all'] !== undefined) {
         const words = (matches['_all'] as Array<string | number>).map(v => String(v).toLowerCase());
+        // 空 `_all` 是「all」查询的显式哨兵（fuzzySearch 对单独的 all/全部 返回它）：
+        // 表示「不加名称约束」，由各端点返回该种类的全部实体。
+        if (words.length === 0) return true;
         return words.every(word => targetHasSubstring(target, word));
     }
 

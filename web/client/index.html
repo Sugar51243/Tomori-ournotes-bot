@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="description" content="Tomori偷摸零平台 —— BanG Dream! Our Notes 的资讯查询与玩家社区" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Tomori偷摸零平台</title>
+        <script>
+            // 在样式加载前定好主题, 避免刷新时闪一下白底
+            (function () {
+                try {
+                    var saved = localStorage.getItem('tomori-theme');
+                    var theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+                    document.documentElement.dataset.theme = theme;
+                } catch (e) {
+                    document.documentElement.dataset.theme = 'dark';
+                }
+            })();
+        </script>
+    </head>
+    <body>
+        <div id="app"></div>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

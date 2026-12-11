@@ -10,7 +10,7 @@
  * 一次 chunk 可能停在 JSON 中间，也可能一次带来好几个事件。
  */
 import type { Server } from '../server'
-import { SERVER_DISPLAY, parseServer } from '../server'
+import { parseServer } from '../server'
 import type { BackendItem } from '../backend'
 
 export interface SseEvent {
@@ -139,8 +139,9 @@ export function decodeAnnouncementEvent(raw: string): AnnouncementEvent | undefi
     }
   }
 
-  // 既没标题也没可用内容时无东西可推，跳过（防上游异常载荷）
-  if (!title && !images.length) return undefined
+  // 现在推送只发图片（标题已画在详情图里）：没有可用图片就无东西可推，跳过。
+  // title 仍解析保留，仅用于服务端日志定位是哪一条公告。
+  if (!images.length) return undefined
 
   return {
     server,
@@ -151,16 +152,4 @@ export function decodeAnnouncementEvent(raw: string): AnnouncementEvent | undefi
     updatedAt: parsed.updatedAt === undefined ? undefined : String(parsed.updatedAt),
     images,
   }
-}
-
-/**
- * 推送消息的抬头。
- *
- * 公告详情图自己带标题与服名，但**看不出这是一条推送、更看不出是新增还是修改**，
- * 所以推送必须自己加一句。
- */
-export function announcementHeader(event: AnnouncementEvent): string {
-  const action = event.kind === 'updated' ? '公告更新' : '公告新增'
-  const title = event.title || `#${event.id}`
-  return `【${SERVER_DISPLAY[event.server]}】${action}：${title}`
 }

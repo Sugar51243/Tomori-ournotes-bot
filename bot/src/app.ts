@@ -67,9 +67,10 @@ app.use('/getCardIllustration', getCardIllustrationRouter);         // 卡片原
 // 榜单相关
 app.use('/songMeta', songMetaRouter);                               // 歌曲元信息(多服一图, 静态数据)
 app.use('/eventRecommend', eventRecommendRouter);                   // 活动推荐曲(单服, 静态数据+活动报酬)
-// 网页端组卡器用的两个数据端点(不是聊天功能, 返回 JSON)
+// 网页端组卡器用的数据端点(不是聊天功能, 返回 JSON)
 app.use('/chartEfficiency', chartEfficiencyRouter);                 // 谱面效率表(多服一图, 静态数据)
 app.use('/eventDeckContext', eventDeckContextRouter);               // 当前活动 + 演出报酬(单服)
+// 榜单(聊天命令用)
 app.use('/songRanking', songRankingRouter);                         // 歌曲排行前十(单服, 用户动态数据)
 app.use('/eventSongRanking', eventRankingRouter);                   // 活动歌榜(单服, 用户动态数据; 带榜线 rank 参数)
 app.use('/eventRanking', eventRankingRouter);                       // 活动歌榜旧路径, 保留兼容
@@ -95,14 +96,13 @@ app.use('/playerCard', playerCardRouter);                           // 查名片
 app.use('/b25', b25Router);                                         // B25 计分榜(单服; 需要网页账号包)
 app.use('/deckBuilder', deckBuilderRouter);                         // 组卡工具(单服; 与网页组卡器同逻辑)
 
-// 社区功能(交友/车站): 检查是否开启数据库功能, 未启用数据库时保持 404 占位
+// 社区功能(交友/车站): 未启用数据库时保持 404 占位
 if (config.enableDb) {
     logger('app', `community features enabled (database api: ${config.dbApiBaseUrl || '未配置'})`);
 } else {
     logger('app', 'ENABLE_DB=false, community features (friend/station) stay disabled');
 }
 
-// 社区功能(交友/车站): 与 tsugu 一致, 未启用数据库时保持 404 占位
 app.use('/friend/upload', config.enableDb ? friendUploadRouter : disabledRouter());     // 上传好友(单服, 用户动态数据)
 app.use('/friend/delete', config.enableDb ? friendDeleteRouter : disabledRouter());     // 删除好友(单服, 用户动态数据)
 app.use('/friend/list', config.enableDb ? friendListRouter : disabledRouter());         // 好友列表(单服, 用户动态数据)
@@ -141,7 +141,7 @@ try {
 
 app.listen(config.port, config.location, () => {
     logger('expressMainThread', `listening on ${config.location}:${config.port} (defaultServer=${config.defaultServer}, servers=${SERVER_LIST.join('/')})`);
-    // 榜线历史存储初始化(MySQL → SQLite → 内存)与 Mongo 旧数据迁移, 后台进行不阻塞
+    // 榜线历史存储初始化(数据库 API → SQLite → 内存), 后台进行不阻塞
     void initCutoffStore().catch(e => logger('cutoff', `store init failed: ${e instanceof Error ? e.message : e}`));
     // 榜线历史常驻采样(上游没有历史接口, 得自己按小时攒)
     startCutoffRecorder();

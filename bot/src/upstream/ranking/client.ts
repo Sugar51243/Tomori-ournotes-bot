@@ -1,7 +1,7 @@
 import axios from 'axios';
-import { config } from '../../config';
 import { ttl } from '../../config/ttl';
 import { chainFetchBuffer } from '../sources/chain';
+import { eventChallengeRankingUrl, musicRankingUrl } from '../endpoints';
 import { Server } from '../../features/types/Server';
 import { MusicRanking, RankingEntry } from '../../features/types/Ranking';
 import { ChallengeRanking } from '../../features/types/EventRanking';
@@ -45,7 +45,7 @@ function toEntries(players: RawPlayer[]): RankingEntry[] {
 /** 取某服某首歌的前十名; 上游无数据时返回空列表 */
 export async function getMusicRanking(server: Server, musicId: number, limit = 10): Promise<MusicRanking> {
     const empty: MusicRanking = { server, musicId, entries: [] };
-    const res = await chainFetchBuffer(`${config.gameApiBase}/api/v1/${server}/music/${musicId}/ranking`, {
+    const res = await chainFetchBuffer(musicRankingUrl(server, musicId), {
         key: `ranking/${server}/music_${musicId}.json`,
         ttlS: ttl.rankingTtlS,
         allowStale: true,
@@ -71,7 +71,7 @@ export async function getMusicRanking(server: Server, musicId: number, limit = 1
  * 上游对该曲榜报错(未开始/未开放排名/尚未采集/正在获取)时返回 errorKind, 由出图说明原因。
  */
 export async function getChallengeRanking(server: Server, eventId: number, challengeMusicId: number, limit = 10): Promise<ChallengeRanking> {
-    const url = `${config.gameApiBase}/api/v1/${server}/events/${eventId}/challenges/${challengeMusicId}/ranking`;
+    const url = eventChallengeRankingUrl(server, eventId, challengeMusicId);
     let data: Buffer | undefined;
     let fetchedAt: number | undefined;
     let origin: string | undefined;

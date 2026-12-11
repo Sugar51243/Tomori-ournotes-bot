@@ -1,0 +1,15 @@
+{
+    "name": "tomori-web",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Tomori偷摸零平台 —— 快捷脚本入口(前后端各自的依赖在子目录里)",
+    "scripts": {
+        "install:all": "npm --prefix server install && npm --prefix client install",
+        "dev:server": "npm --prefix server run dev",
+        "dev:client": "npm --prefix client run dev",
+        "build": "npm --prefix client run build",
+        "start": "npm --prefix server run start",
+        "typecheck": "npm --prefix server run typecheck",
+        "mirror": "node scripts/mirror.mjs"
+    }
+}

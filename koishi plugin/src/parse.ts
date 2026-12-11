@@ -37,6 +37,7 @@ import type { Server } from './server'
 export type ModifierKind =
   | 'difficulty'
   | 'mirror'
+  | 'random'
   | 'speed'
   | 'server'
   | 'cardKind'
@@ -49,7 +50,7 @@ export interface ParseOptions {
   /**
    * 是否要求留下查询词（默认 true）。
    * 剥完一个查询词都不剩时：true → 单 token 输入回退成原文当查询词（保住 `查曲 ex` 的旧行为）；
-   * false → text 为空串（随机曲/曲表/贴纸/抽卡/公告 这些指令合法）。
+   * false → text 为空串（查曲 -r / 曲表 / 贴纸 / 抽卡 / 公告 这些指令合法）。
    */
   keepQuery?: boolean
 }
@@ -68,6 +69,8 @@ export interface ParsedArgs {
   explicitDifficulty: boolean
   /** 用户要求镜像谱面 */
   mirror: boolean
+  /** 用户要求随机一首（查曲 -r） */
+  random: boolean
   /** 用户指定了谱面流速 */
   noteSpeed?: number
   /** 用户指定了卡片种类 */
@@ -84,6 +87,12 @@ export type ParseResult =
 
 /** 镜像修饰词。`-m` 之所以要自己剥：贪心的 text 参数会把 Koishi 的选项一起吞掉。 */
 const MIRROR_TOKENS = new Set(['镜像', 'mirror', '-m'])
+/**
+ * 随机修饰词（查曲）。与镜像同理由 parseArgs 自己剥 ——
+ * 只有写在**最前面**的 `-r` 会被 Koishi 当选项接走（那个由指令上的 .option('random') 收拾），
+ * 写在查询词后面（`查曲 迷星叫 -r`）会连同查询词一起进 text。
+ */
+const RANDOM_TOKENS = new Set(['-r', 'random', '随机'])
 /** 流速的粘连形态：速度7.5 / 流速7.5 / speed7.5 */
 const SPEED_GLUED = /^(?:速度|流速|speed)(\d+(?:\.\d+)?)$/i
 /** 与之等价的独立 token 形态：`速度 7.5` */
@@ -113,6 +122,7 @@ export function parseArgs(raw: string | undefined, options: ParseOptions = {}): 
   let difficultyId = DEFAULT_DIFFICULTY_ID
   let explicitDifficulty = false
   let mirror = false
+  let random = false
   let noteSpeed: number | undefined
   let cardKind: CardKind | undefined
   let stampScope: StampScope | undefined
@@ -124,6 +134,11 @@ export function parseArgs(raw: string | undefined, options: ParseOptions = {}): 
 
     if (isAllowed(allow, 'mirror') && MIRROR_TOKENS.has(lower)) {
       mirror = true
+      continue
+    }
+
+    if (isAllowed(allow, 'random') && RANDOM_TOKENS.has(lower)) {
+      random = true
       continue
     }
 
@@ -203,6 +218,7 @@ export function parseArgs(raw: string | undefined, options: ParseOptions = {}): 
     difficultyId = DEFAULT_DIFFICULTY_ID
     explicitDifficulty = false
     mirror = false
+    random = false
     noteSpeed = undefined
   }
 
@@ -233,6 +249,7 @@ export function parseArgs(raw: string | undefined, options: ParseOptions = {}): 
     difficultyId,
     explicitDifficulty,
     mirror,
+    random,
     noteSpeed,
     cardKind,
     stampScope,
@@ -248,7 +265,7 @@ export function parseKeywordType(token: string | undefined): KeywordEntityType |
 }
 
 /**
- * 玩家类指令（查玩家 / 发名片 / b25）的参数：`[玩家ID] [页码]`。
+ * 玩家类指令（查玩家 / b25）的参数：`[玩家ID]`。
  *
  * 玩家 ID 可省略 —— 省略表示「用绑定的默认账号」（由后端按 userId 取）。
  * 玩家 ID 只认**裸数字**，像别处一样不去猜：多写一个数字就报错，不会默默取一个。
@@ -256,52 +273,17 @@ export function parseKeywordType(token: string | undefined): KeywordEntityType |
 export interface PlayerArgs {
   /** 玩家 ID（纯数字串）；省略 = 用绑定里的默认账号 */
   playerId?: string
-  /** 名片页码（只有发名片收）；省略 = 全部页 */
-  page?: number
 }
 
 export type PlayerArgsResult = ({ ok: true } & PlayerArgs) | { ok: false; error: string }
 
-/** 页码的写法：页2 / 第2页 / p2 / page2（「页」单独出现算写法不完整） */
-const PAGE_PATTERNS: readonly RegExp[] = [/^第?(\d*)页$/, /^页(\d*)$/, /^p(?:age)?(\d*)$/i]
-
-/** 匹配到页码写法时返回数字；写法不完整（没有数字）返回 undefined —— 由调用方按错误处理 */
-function matchPageToken(token: string): { matched: true; value: number | undefined } | { matched: false } {
-  for (const pattern of PAGE_PATTERNS) {
-    const result = pattern.exec(token)
-    if (result) {
-      const digits = result[1] ?? ''
-      return { matched: true, value: digits ? Number(digits) : undefined }
-    }
-  }
-  return { matched: false }
-}
-
-/**
- * 解析「查玩家 / 发名片 / b25」的查询词（服务器已被 parseArgs 剥走）。
- *
- * `allowPage` 只有发名片开 —— 页码不能写成裸数字（那样与玩家 ID 撞车），
- * 必须写成 `页2`/`第2页`/`p2`。
- */
-export function parsePlayerArgs(text: string | undefined, options: { allowPage?: boolean } = {}): PlayerArgsResult {
+export function parsePlayerArgs(text: string | undefined): PlayerArgsResult {
   const trimmed = (text ?? '').trim()
   const tokens = trimmed ? trimmed.split(/\s+/) : []
 
   let playerId: string | undefined
-  let page: number | undefined
 
   for (const token of tokens) {
-    if (options.allowPage) {
-      const pageToken = matchPageToken(token)
-      if (pageToken.matched) {
-        if (page !== undefined) return { ok: false, error: MESSAGES.playerPageOnlyOne }
-        if (pageToken.value === undefined || pageToken.value < 1) {
-          return { ok: false, error: MESSAGES.invalidPlayerPage }
-        }
-        page = pageToken.value
-        continue
-      }
-    }
     if (/^\d+$/.test(token)) {
       if (playerId !== undefined) return { ok: false, error: MESSAGES.playerIdOnlyOne }
       playerId = token
@@ -310,7 +292,25 @@ export function parsePlayerArgs(text: string | undefined, options: { allowPage?:
     return { ok: false, error: MESSAGES.invalidPlayerId }
   }
 
-  return { ok: true, playerId, page }
+  return { ok: true, playerId }
+}
+
+/** 「发名片」的页码解析结果：不写 = 第 1 页 */
+export type CardPageResult = { ok: true; page: number } | { ok: false; error: string }
+
+/**
+ * 「发名片」的页码：**一次只发一张**，页码写裸数字（不写 = 第 1 页）。
+ *
+ * 只做「是不是 1 起的整数」这一层校验 —— 这个账号到底有几页（上游给 1~3 页）
+ * 由后端判定，页数超了它会回一句「该账号有 N 张名片（页码 1~N）」，插件不再维护一份页数。
+ */
+export function parseCardPage(text: string | undefined): CardPageResult {
+  const value = (text ?? '').trim()
+  if (!value) return { ok: true, page: 1 }
+  if (!/^\d+$/.test(value)) return { ok: false, error: MESSAGES.invalidCardPage }
+  const page = Number(value)
+  if (page < 1) return { ok: false, error: MESSAGES.invalidCardPage }
+  return { ok: true, page }
 }
 
 /**
@@ -387,7 +387,7 @@ export function parseDeckArgs(text: string | undefined): DeckArgsResult {
  * 「默认玩家 / 解除绑定」的账号选择：**1~3 位数字按绑定列表序号**，更长的按玩家 ID。
  *
  * 两种写法都是裸数字，只能这样分：游戏 ID 实打实是 9~10 位（后端允许 1~15），
- * 序号则不会超过两位数。看列表用「玩家绑定」，每行前面就有序号。
+ * 序号则不会超过两位数。看列表用「绑定列表」，每行前面就有序号。
  */
 export function parseBindSelector(token: string | undefined): { playerId?: string; index?: number } | undefined {
   const value = (token ?? '').trim()
@@ -400,6 +400,27 @@ export function parseBindSelector(token: string | undefined): { playerId?: strin
   return undefined
 }
 
+/** 「玩家状态」的顺位参数解析结果：index 缺省 = 用默认绑定账号 */
+export type BindIndexResult = { ok: true; index?: number } | { ok: false; error: string }
+
+/**
+ * 「玩家状态」的顺位参数：不写 = 默认绑定账号；1~3 位数字 = 绑定列表序号（1 起）。
+ *
+ * 只收顺位、不收玩家 ID —— 4 位以上的数字是玩家 ID 的写法（对应「查玩家」），
+ * 这里明确报错并指路，而不是猜一个含义。
+ */
+export function parseBindIndex(token: string | undefined): BindIndexResult {
+  const value = (token ?? '').trim()
+  if (!value) return { ok: true }
+  if (/^\d{1,3}$/.test(value)) {
+    const index = Number(value)
+    if (index >= 1) return { ok: true, index }
+    return { ok: false, error: MESSAGES.playerStatusUsage }
+  }
+  if (/^\d{4,}$/.test(value)) return { ok: false, error: MESSAGES.playerStatusIndexOnly }
+  return { ok: false, error: MESSAGES.playerStatusUsage }
+}
+
 export interface EventArgs {
   /** 名次 / 榜线档位：**第一个**数字；`ycxall` 不收档位 */
   rank?: number
@@ -408,7 +429,7 @@ export interface EventArgs {
 }
 
 /**
- * 解析「名次/档位 + 活动」（`活动歌榜` / `ycx` / `ycxall` / `活动推荐`）。
+ * 解析「名次/档位 + 活动」（`歌榜` / `ycx` / `ycxall` / `曲表`）。
  *
  * 规则与参考实现 `小生物v2/event.py` 的 `_parse_event_parameters` 一致：
  * - 数字按**出现顺序**排队：`allowTier` 时第一个是名次/档位，下一个是活动 ID

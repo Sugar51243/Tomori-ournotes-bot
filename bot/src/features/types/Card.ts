@@ -48,8 +48,12 @@ export class Card {
     server: Server = defaultServer();
     isExist = false;
     row?: MemberCardRow;
+    /**
+     * 卡片名(标题)。注意上游字段口径:
+     * MasterMemberCard.nameTextID 是**角色名**, subtitleTextID 才是**卡片名**
+     * —— 所以这里取 subtitleTextID, 角色名另见 characterName。
+     */
     cardName = '';
-    subtitle = '';
     characterId = 0;
     characterName = '';
     /** 所属角色归属的乐队 id(用于背景图) */
@@ -75,8 +79,8 @@ export class Card {
         this.row = await store.cardById(this.cardId);
         if (!this.row) return;
         this.isExist = true;
-        this.cardName = await t(this.row.nameTextID);
-        this.subtitle = await t(this.row.subtitleTextID);
+        // 上游 nameTextID = 角色名, subtitleTextID = 卡片名(即卡片主标题)
+        this.cardName = await t(this.row.subtitleTextID);
         this.characterId = this.row.characterID;
         this.rarity = this.row.rarity;
         this.cardType = this.row.cardType;

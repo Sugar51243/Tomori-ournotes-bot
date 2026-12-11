@@ -192,7 +192,7 @@ export async function drawCardSections(ctx: Ctx, cards: AnyCard[], startY: numbe
             ctx.fillText(card.attribute, tx + 5, cy + SUPPORT_CELL_H - 30, 40);
             ctx.fillStyle = '#BBB';
             ctx.font = `14px ${FONT_STACK}`;
-            ctx.fillText(card.characterNames.join('、'), tx + 64, cy + SUPPORT_CELL_H - 30, tw - 64);
+            ctx.fillText(card.characterName, tx + 64, cy + SUPPORT_CELL_H - 30, tw - 64);
         }
         y += supports.length * (SUPPORT_CELL_H + 12);
     }

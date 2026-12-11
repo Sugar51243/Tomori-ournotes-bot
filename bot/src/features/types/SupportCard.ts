@@ -13,12 +13,23 @@ export class SupportCard {
     server: Server = defaultServer();
     isExist = false;
     row?: SupportCardRow;
+    /**
+     * 卡片名(标题)。注意上游字段口径:
+     * MasterSupportCard.nameTextID 是**角色名**, descriptionTextID 存的其实是
+     * `SupportSubtitle_*`(支援卡的卡片名), 所以这里取 descriptionTextID。
+     */
     cardName = '';
+    /**
+     * 角色名称(卡片副标题)。直接取上游 nameTextID —— 支援卡可以关联多个角色,
+     * nameTextID 已经是游戏里显示的合成名(如「燈＆愛音」「MyGO!!!!!」「高松燈」)。
+     */
+    characterName = '';
     rarity = 0;
     assetId = 0;
     cardType = 0;
     attribute = '';
     characterIds: number[] = [];
+    /** 关联角色的逐个名字(搜索/子串回退用; 展示用上面的 characterName) */
     characterNames: string[] = [];
     /** 关联角色归属的乐队 id(用于背景图) */
     bandId = 0;
@@ -26,7 +37,8 @@ export class SupportCard {
     technicPowerMax = 0;
     visualPowerMax = 0;
     startAt = '';
-    description = '';
+    /** 留影日记(上游 diaryTextID), 卡片详情里的简介段 */
+    diary = '';
     maxLevel?: number;
     /** 支援技能 / 击奏支援技能(按最高等级套值) */
     skills: SkillInfo[] = [];
@@ -40,7 +52,9 @@ export class SupportCard {
         this.row = await store.supportCardById(this.supportCardId);
         if (!this.row) return;
         this.isExist = true;
-        this.cardName = await t(this.row.nameTextID);
+        // nameTextID = 角色名; descriptionTextID = SupportSubtitle_*(卡片名)
+        this.cardName = await t(this.row.descriptionTextID);
+        this.characterName = await t(this.row.nameTextID);
         this.rarity = this.row.rarity;
         this.assetId = this.row.assetID;
         this.cardType = this.row.cardType;
@@ -56,8 +70,8 @@ export class SupportCard {
         this.technicPowerMax = Number(this.row.technicPowerMax ?? 0);
         this.visualPowerMax = Number(this.row.visualPowerMax ?? 0);
         this.startAt = String(this.row.startAt ?? '');
-        const descId = String(this.row.descriptionTextID ?? '');
-        this.description = descId ? await t(descId) : '';
+        const diaryId = String(this.row.diaryTextID ?? '');
+        this.diary = diaryId ? await t(diaryId) : '';
         this.maxLevel = await getMaxLevel(this.server, 'MasterSupportCardLevel', this.row.supportCardLevelGroup ?? 0).catch(() => undefined);
         this.skills = await getSkills(this.server, [
             ['support', this.row.supportSkillId01, '支援技能'],
@@ -88,7 +102,9 @@ export class SupportCard {
         return {
             supportCardId: this.supportCardId,
             cardName: this.cardName,
-            characterName: this.characterNames,
+            // 展示用合成名 + 逐个角色名都参与子串回退/死词剔除
+            characterName: this.characterName,
+            characterNames: this.characterNames,
             // 兼按角色/乐团分类命中(留影可关联多个角色)
             characterId: this.characterIds,
             bandId: this.bandId,

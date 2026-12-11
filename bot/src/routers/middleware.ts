@@ -8,11 +8,15 @@ import { logger } from '../logger';
 
 export const middleware = (req: Request, res: Response, next: NextFunction) => {
     const requestTime = Date.now();
-    logger('Request', `${req.ip} ${req.baseUrl}${req.path} ${JSON.stringify(req.body)}`);
+    // 只记录方法与路径：body 里可能有绑定码、玩家 ID、关键词等敏感输入，不能进 info 日志
+    logger('Request', `${req.ip} ${req.method} ${req.baseUrl}${req.path}`);
 
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-        logger('Validation Failed', `${req.ip} ${req.baseUrl}${req.path} ${JSON.stringify(errors.array())}`);
+        logger(
+            'Validation Failed',
+            `${req.ip} ${req.method} ${req.baseUrl}${req.path} ${errors.array().map(e => ('path' in e ? e.path : e.type)).join(',')}`
+        );
         return res.status(400).send({ status: 'failed', data: `参数错误`, error: errors.array() });
     }
 

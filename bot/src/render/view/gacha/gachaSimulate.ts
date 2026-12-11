@@ -45,7 +45,7 @@ async function loadVisual(result: GachaDrawResult): Promise<DrawVisual> {
         return {
             key: `support:${result.supportCard.supportCardId}`,
             label: result.supportCard.cardName,
-            sub: '支援卡',
+            sub: result.supportCard.characterName,
             rarity: result.rarity,
             image: buf ? await safeLoad(buf) : undefined,
             isItem: false

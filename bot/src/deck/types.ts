@@ -42,8 +42,13 @@ export class PackageError extends Error {
  * 请求时会把它当查询参数发给服务端, 服务端对不上就明确报错 —— 免得改过一次字段布局之后,
  * 旧客户端拿到读不懂的数据, 在换算里静默算出些看似正常、其实错位的结果。
  * 顺带它还充当缓存键的一部分: 以后再加版本, 浏览器里那些旧副本自然就用不上了。
+ *
+ * v4 → v5（2026-10-11，网页端加的）：bundle 尾部追加 `liveSkillShapes`（live 技能形态，
+ * 网页「挑战·最大出分」把卡映射到歌曲meta 的技能档用）。**bot 不读这个字段**，算法与输出
+ * 一律不变 —— 这里跟着升只是因为 bundle 来自网页平台，而本端会拒绝「比本端新」的版本
+ *（见 bundle.ts 的版本闸门）：不跟着升，bot 的组卡会直接拿不到查表数据。
  */
-export const BUNDLE_FORMAT = 4;
+export const BUNDLE_FORMAT = 5;
 
 /** 三维参数 rate [performance, technic, visual]，单位 10000 = 100% */
 export type RateTriple = [number, number, number];
@@ -52,13 +57,13 @@ export type RateTriple = [number, number, number];
 export type LeaderSkillEffectRow = number[];
 
 /**
- * 成员卡：[id, assetID, 名idx, 副标题idx, characterId, rarity, cardType,
+ * 成员卡：[id, assetID, 角色名idx(上游 name), 卡片名idx(上游 subtitle), characterId, rarity, cardType,
  *         等级组, 特训组, 觉醒组, pMax, tMax, vMax, 标签[], leaderSkillID, liveSkillID]
  */
 export type MemberCardTuple = [
     number, number, number, number, number, number, number, number, number, number, number, number, number, number[], number, number,
 ];
-/** 留影卡：[id, assetID, 名idx, rarity, cardType, 等级组, 突破组, pMax, tMax, vMax, 角色id[]] */
+/** 留影卡：[id, assetID, 角色名idx(上游 name), rarity, cardType, 等级组, 突破组, pMax, tMax, vMax, 角色id[]]（卡片名未下发） */
 export type SupportCardTuple = [number, number, number, number, number, number, number, number, number, number, number[]];
 
 /**
@@ -115,7 +120,7 @@ export interface MasterBundle {
     rateBases: { typeBase: number; tagBase: number; linkBase: number };
     /**
      * live 技能的无条件得分比率：liveSkillID → [等级 1..maxLevel 的值, …]，单位 10000 = 100%。
-     * 全量档的技能基准 = 成员卡 liveSkillID 对应数组、下标 = 该卡技能等级 - 1（方案1~4 用）。
+     * 全量档的技能基准 = 成员卡 liveSkillID 对应数组、下标 = 该卡技能等级 - 1（全量档、且非方案4 时用）。
      *
      * **v3 旧版 bundle 没有这个字段**（v3→v4 是尾部追加的可读兼容改动）——消费方按缺省处理：
      * liveSkillID 读到 0、liveSkillRatios 为空 ⇒ 技能基准回退统一 +60%（见 deckSkillBaseline）。
@@ -208,15 +213,20 @@ export interface AnalyzedAccount {
     };
 }
 
-/** 账号包来源渠道 → 本站服务器。国际版两个渠道都归到 en。 */
+/**
+ * 账号包来源渠道 → 本站服务器(与 web 端 accountPackage/types.ts 同一份口径)。
+ *
+ * bilibili 的两个包是**港澳台服**客户端（原先按「国际版」归到 en，会把港澳台账号
+ * 认成国际服）。国际服目前没有认得的包名。
+ */
 export const PKG_TO_SERVER: Record<string, ServerKey> = {
     'com.bushiroad.sirius': 'jp',
-    'com.bilibili.sirius.official': 'en',
-    'com.bilibili.sirius': 'en',
+    'com.bilibili.sirius.official': 'tw',
+    'com.bilibili.sirius': 'tw',
 };
 
 export const PKG_LABELS: Record<string, string> = {
     'com.bushiroad.sirius': '日服',
-    'com.bilibili.sirius.official': '国际版（官网）',
-    'com.bilibili.sirius': '国际版（Google Play）',
+    'com.bilibili.sirius.official': '港澳台服（官网）',
+    'com.bilibili.sirius': '港澳台服（Google Play）',
 };

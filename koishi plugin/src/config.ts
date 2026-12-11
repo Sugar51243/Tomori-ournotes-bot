@@ -11,6 +11,37 @@
 export const DEFAULT_BACKEND_URL = 'http://127.0.0.1:3002'
 
 /**
+ * 网页平台的默认对外网址。
+ *
+ * 仓库不绑定任何具体站点：留空时由后端 `/health` 上报的 `siteUrl` 决定；
+ * 第三方部署可以在插件配置里填 `webURL`。
+ */
+export const DEFAULT_WEB_URL = ''
+
+/**
+ * 规范化网页对外网址：去首尾空白与末尾斜杠。空串 = 未配置。
+ *
+ * 与 `backendURL` 是两回事：那个是**本机后端**（插件发请求用），这个是**给用户看的站点**。
+ */
+export function normalizeWebURL(webURL: string | undefined): string {
+  return (webURL ?? '').trim().replace(/\/+$/, '')
+}
+
+/**
+ * 文案里的「网页」指代：配了就「网页 https://… 」（**末尾留一个空格**，网址与后面的中文要隔开），
+ * 没配就「网页」两个字 —— 两种写法都直接接「的」或动词即可（如 `到${webSiteHint(...)}的「我的账号」…`）。
+ */
+export function webSiteHint(webURL: string | undefined): string {
+  const url = normalizeWebURL(webURL)
+  return url ? `网页 ${url} ` : '网页'
+}
+
+/** 「绑定玩家」缺绑定码时的提示（带上网页地址；未配置时只说「网页」） */
+export function missingBindCode(webURL: string | undefined): string {
+  return `指令使用方式：绑定玩家 <绑定码>（到${webSiteHint(webURL)}的「我的账号」生成绑定码）`
+}
+
+/**
  * 后端契约版本。
  *
  * 本插件对应 **Tomori 后端 1.2.0 及以上**（与后端 package.json 的版本同步走）。
@@ -20,8 +51,7 @@ export const DEFAULT_BACKEND_URL = 'http://127.0.0.1:3002'
  * 这项要求没变过，所以 1.1.x 的后端其实也能对上 —— 但对外只报最新对应版本，
  * 免得用户以为"装了 1.1.0 就万事大吉"而错过账号包那几项。
  *
- * ⚠ health.ts 里的契约自检**不看这个数字**（后端不上报自己的版本），
- * 而是看特征：`payload.servers` 这个数组在 = 1.1.0 契约在位。改这里只影响提示文案。
+ * 插件不向后端要版本号（后端也不上报自己的版本），所以这里只用于配置页与 readme 的提示文案。
  */
 export const REQUIRED_BACKEND_VERSION = '1.2.0'
 
@@ -62,7 +92,7 @@ export const DEFAULT_DIFFICULTY_ID = 3
 
 /**
  * 谱面预览的流速（后端 noteSpeed）。默认值与范围取自后端
- * `src/components/OurNotesPreview.ts` 的 NOTE_SPEED_DEFAULT / MIN / MAX。
+ * `src/render/component/OurNotesPreview.ts` 的 NOTE_SPEED_DEFAULT / MIN / MAX。
  * 省略时插件不发这个字段，由后端用它自己的默认值。
  */
 export const NOTE_SPEED_MIN = 1
@@ -131,8 +161,6 @@ export const STAMP_SCOPE_ALIASES: Record<string, StampScope> = {
 }
 /** 「列出该服全部贴纸」的关键词（后端：不传 stampId/text 即全量列表） */
 export const STAMP_ALL_KEYWORDS = ['全部', '所有', '列表', 'all']
-/** 取消公告订阅的关键词 */
-export const SUBSCRIPTION_CLOSE_KEYWORDS = ['关闭', '取消', '停用', '退订', 'off']
 
 /**
  * 统一文案。后端自身的域内错误形如 `错误: xxx`，这里只放插件侧产生的提示。
@@ -149,10 +177,11 @@ export const MESSAGES = {
   invalidPlayerId: '玩家 ID 应该是一串数字',
   playerIdOnlyOne: '只能写一个玩家 ID',
   serverNeedsPlayerId: '不写玩家 ID 时用的是绑定里的默认账号，服务器由绑定决定；要查某个服请带上玩家 ID，例如：查玩家 2000000000 jp',
-  invalidPlayerPage: '页码要写成「页2」或「第2页」这样（从 1 起）',
-  playerPageOnlyOne: '只能指定一个页码',
+  searchPlayerNeedsId: '「查玩家」要写玩家 ID，例如：查玩家 2000000000 jp；查自己绑定的账号请用「玩家状态」',
+  playerStatusUsage: '「玩家状态」的用法：不写 = 默认绑定账号；写 1~3 位数字 = 「绑定列表」里第几个',
+  playerStatusIndexOnly: '「玩家状态」只收绑定列表的顺位（1~3 位数字）；要按玩家 ID 查请用「查玩家 <玩家ID>」',
+  invalidCardPage: '页码写 1 起的裸数字（一次发一张），例如：发名片 2；不写发第 1 页',
   bindSelectorUsage: '账号用玩家 ID 或列表序号指定（1~3 位数字按序号），例如：默认玩家 2',
-  missingBindCode: '指令使用方式：绑定玩家 <绑定码>（到网页「我的账号」给账号包生成绑定码）',
   deckArgsUsage: '组卡只认「玩家ID / 常规|活动[ID]|自动 / 服务器」，例如：组卡 活动 123 jp、组卡 2000000000',
   invalidCardType: '卡片种类可选 member（角色卡）/ support（支援卡），省略则由后端自动判断',
   invalidNoteSpeed: `速度要写成「速度7.5」这样，范围 ${NOTE_SPEED_MIN} ~ ${NOTE_SPEED_MAX}`,
@@ -163,17 +192,20 @@ export const MESSAGES = {
   invalidKeywordEntityId: '实体 ID 应该是一串数字（正整数）',
   missingKeyword: '请提供关键词，例如：新增关键词 歌曲 100001 迷星叫',
   keywordTooLong: `关键词过长（上限 ${MAX_KEYWORD_LENGTH} 字）`,
-  eventIdOnly: '参数只支持活动 ID 或活动名与服务器，例如：活动推荐 123 jp',
-  eventRankArgsOnly: '参数只支持名次 / 活动 ID 或活动名 / 服务器，例如：活动歌榜 100 1 jp',
+  eventIdOnly: '参数只支持活动 ID 或活动名与服务器，例如：曲表 123 jp',
+  eventRankArgsOnly: '参数只支持名次 / 活动 ID 或活动名 / 服务器，例如：歌榜 100 1 jp',
+  chartEfficiencyArgsOnly: '「曲表 效率」只支持服务器，例如：曲表 效率 tw jp',
+  missingRankSong: '请写歌名或歌曲 ID，例如：歌榜 单曲 迷星叫',
   cutoffArgsOnly: '参数只支持档位 / 活动 ID 或活动名 / 服务器，例如：ycx 100 1 jp',
   missingPlayerId: '指令使用方式：交友登记 <游戏ID> [服务器]',
   sessionRequired: '这个指令需要在会话里使用',
   missingUserId: '拿不到你的用户 ID',
   unparsableBody: '后端返回了无法解析的内容',
   stubPrefix: '这个指令对应的功能 Tomori 后端还没有实现',
-  stubHint: '可用「后端状态」查看后端情况',
+  /** 后端没接入网页平台时，需要网页端的指令（查玩家/组卡/绑定管理…）的占位回复 */
+  webStubPrefix: '这个指令需要网页平台（账号包 / 绑定码），当前后端还没有接入',
   /** 订阅公告推流 */
-  missingSubscribeServer: '请指定要订阅的服务器，例如：公告订阅 tw',
+  missingSubscribeServer: '请指定服务器，例如：公告 tw（再发一次即退订）',
   subscriptionDisabled: '（注意：机器人侧公告推流未启用，暂时收不到推送）',
   noSubscription: '本会话还没有订阅任何服务器公告',
 } as const

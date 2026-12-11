@@ -1,0 +1,267 @@
+/* 全局基础样式与通用类。组件私有样式一律写在各自的 <style scoped> 里。 */
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+    height: 100%;
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    transition: background var(--transition), color var(--transition);
+}
+
+h1, h2, h3, h4, h5, h6 {
+    margin: 0;
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+p { margin: 0; }
+
+a {
+    color: var(--accent-2);
+    text-decoration: none;
+    transition: color var(--transition);
+}
+a:hover { color: var(--accent); }
+
+img { max-width: 100%; display: block; }
+
+button,
+input,
+textarea,
+select {
+    font: inherit;
+    color: inherit;
+}
+
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+/*
+ * 触屏没有 hover：全站 87 处 :hover 只有 8 处 :active，手机上点下去"没反应"。
+ * 这里给所有按钮/链接类元素补一条全局按压反馈（各组件自己的 :hover 不受影响）。
+ */
+button:not(:disabled):active,
+a:active,
+[role='button']:active {
+    filter: brightness(1.25);
+}
+
+code, pre, kbd {
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+}
+
+pre {
+    margin: 0;
+    padding: var(--space-3);
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* 滚动条: 默认的太宽太亮 */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+}
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: var(--radius-pill);
+}
+*::-webkit-scrollbar-thumb:hover { background-color: var(--text-mute); background-clip: content-box; }
+
+/* ---------- 通用布局类 ---------- */
+
+.page {
+    max-width: var(--content-max);
+    margin: 0 auto;
+    /* 横屏刘海机左/右要被刘海切掉，安全区用 max() 让开（viewport-fit=cover 下必须自己留） */
+    padding: var(--space-5) max(var(--space-4), env(safe-area-inset-right)) var(--space-7)
+        max(var(--space-4), env(safe-area-inset-left));
+}
+
+.page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-5);
+}
+
+.page-title {
+    font-size: var(--text-xl);
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.page-sub {
+    color: var(--text-dim);
+    font-size: var(--text-sm);
+    margin-top: var(--space-1);
+}
+
+.card {
+    background: var(--bg-elev-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: var(--space-4);
+}
+
+.card + .card { margin-top: var(--space-4); }
+
+.stack { display: flex; flex-direction: column; gap: var(--space-3); }
+.row { display: flex; align-items: center; gap: var(--space-3); }
+/*
+ * ⚠ .row-wrap 是**居中**对齐的：里面放「标签 + 控件 + 说明行」的字段时，说明行数不一样
+ * （有的字段没有说明），居中的字段会被整块往下顶，标签与下拉框都与同排的错开 ——
+ * 字段行一律显式写 align-items: flex-start（PuzzleView / DeckBuilder 都踩过）。
+ */
+.row-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.spacer { flex: 1; }
+
+/*
+ * 字段行：一行里既放「带说明行的字段」又放动作按钮时用它。
+ * 按钮只跟字段的**控件行**（输入框 / 下拉那一行）对齐，不跟着字段下面的说明行往下掉 ——
+ * 直接用 flex-end 时按钮会与说明文字齐平，看着像掉到字段外面去了（用户报「按钮未对齐」）。
+ * 说明行按「一行 --text-xs 文字 + 与控件之间的 --space-1 间距」算；说明折成两行时会有偏差。
+ */
+.field-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-3); }
+.field-row > .btn { margin-bottom: calc(var(--space-1) + var(--text-xs) * 1.6); }
+
+.muted { color: var(--text-dim); }
+.mute-2 { color: var(--text-mute); }
+.small { font-size: var(--text-sm); }
+.xs { font-size: var(--text-xs); }
+.mono { font-family: var(--font-mono); }
+.nowrap { white-space: nowrap; }
+.center { text-align: center; }
+/* 窄屏藏起来（编辑器顶栏的曲目信息用它）。曾经只有类名没有定义，等于没生效 */
+@media (max-width: 640px) {
+    .hide-sm { display: none !important; }
+}
+
+.divider {
+    height: 1px;
+    background: var(--border-subtle);
+    border: 0;
+    margin: var(--space-4) 0;
+}
+
+/* 只有读屏能听到 */
+.sr-only {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* ---------- Markdown 渲染结果 ---------- */
+/* 内容来自用户, 已经过 DOMPurify 净化; 这里只负责排版 */
+
+.md {
+    line-height: 1.75;
+    word-break: break-word;
+}
+.md > *:first-child { margin-top: 0; }
+.md > *:last-child { margin-bottom: 0; }
+.md p { margin: 0 0 var(--space-3); }
+.md h1, .md h2, .md h3, .md h4 {
+    margin: var(--space-5) 0 var(--space-3);
+    line-height: 1.35;
+}
+.md h1 { font-size: var(--text-xl); }
+.md h2 { font-size: var(--text-lg); }
+.md h3 { font-size: var(--text-md); }
+.md ul, .md ol { margin: 0 0 var(--space-3); padding-left: 1.5em; }
+.md li { margin: var(--space-1) 0; }
+.md blockquote {
+    margin: var(--space-3) 0;
+    padding: var(--space-2) var(--space-4);
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    color: var(--text-dim);
+}
+.md img { border-radius: var(--radius); margin: var(--space-3) 0; }
+.md video {
+    display: block;
+    max-width: 100%;
+    max-height: 70vh;
+    max-height: 70dvh;
+    margin: var(--space-3) auto;
+    border-radius: var(--radius);
+    background: #000;
+}
+.md hr { border: 0; border-top: 1px solid var(--border); margin: var(--space-5) 0; }
+/* 宽表格（数据帖常见的 5-6 列对照表）在窄屏要能自己横向滚，别把整页撑横。
+   外层 div 由 useMarkdown 的 marked renderer 包上（DOMPurify 白名单里有 div） */
+.md-table {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+.md table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: var(--space-3) 0;
+    font-size: var(--text-sm);
+}
+.md th, .md td {
+    border: 1px solid var(--border);
+    padding: var(--space-2) var(--space-3);
+    text-align: left;
+}
+.md th { background: var(--bg-elev-2); font-weight: 600; }
+.md code {
+    background: var(--bg-elev-3);
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+}
+.md pre code { background: none; padding: 0; }
+.md a { word-break: break-all; }
+
+/* ---------- 过渡 ---------- */
+
+.fade-enter-active,
+.fade-leave-active { transition: opacity 180ms ease; }
+.fade-enter-from,
+.fade-leave-to { opacity: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
+}

@@ -1,7 +1,7 @@
 import axios from 'axios';
-import { config } from '../../config';
 import { ttl } from '../../config/ttl';
 import { chainFetchBuffer } from '../sources/chain';
+import { eventCurrentUrl, eventDetailUrl } from '../endpoints';
 import { Server } from '../../features/types/Server';
 import { EventRankingSong, EventRankingTrack } from '../../features/types/EventRanking';
 import { EventPhase, adjustEventPhaseByTime, mayBeRunning, parseEventPhase } from '../../features/types/EventPhase';
@@ -21,10 +21,6 @@ import { parseGameDate } from '../../features/types/Gacha';
  * 所以「当前有没有活动进行中」要看活动对象的 eventStatus(见 features/types/EventPhase.ts),
  * 不能只看上游有没有返回活动。没在追踪的 id 一律 404。
  */
-
-function base(server: Server): string {
-    return `${config.gameApiBase}/api/v1/${server}`;
-}
 
 interface RawChallengeRanking {
     challengeMusicId?: number | string;
@@ -73,11 +69,11 @@ export type EventTrackingResult =
     /** 网络/5xx 等临时故障 */
     | { status: 'unavailable' };
 
-async function fetchEvent(server: Server, path: string, key: string): Promise<EventTrackingResult> {
+async function fetchEvent(url: string, key: string): Promise<EventTrackingResult> {
     let data: Buffer | undefined;
     try {
         // 走数据源回退链(角色 gameApi): 主源失败时由备用源(haneoka.org 等)顶替
-        const res = await chainFetchBuffer(`${base(server)}${path}`, {
+        const res = await chainFetchBuffer(url, {
             key,
             ttlS: ttl.rankingTtlS,
             allowStale: true,
@@ -124,12 +120,12 @@ async function fetchEvent(server: Server, path: string, key: string): Promise<Ev
 
 /** 上游最近在追踪的活动(**不保证还在进行中**, 看 track.phase) */
 export function currentEventTracking(server: Server): Promise<EventTrackingResult> {
-    return fetchEvent(server, '/events/current', `events/${server}/current.json`);
+    return fetchEvent(eventCurrentUrl(server), `events/${server}/current.json`);
 }
 
 /** 指定活动的追踪信息(歌曲列表 + 每曲最后更新时间) */
 export function getEventTracking(server: Server, eventId: number): Promise<EventTrackingResult> {
-    return fetchEvent(server, `/events/${eventId}`, `events/${server}/detail_${eventId}.json`);
+    return fetchEvent(eventDetailUrl(server, eventId), `events/${server}/detail_${eventId}.json`);
 }
 
 export interface CurrentEventResolution {

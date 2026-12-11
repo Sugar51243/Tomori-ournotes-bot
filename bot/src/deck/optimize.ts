@@ -6,12 +6,15 @@
  *
  * 活动模式（自由live / 挑战live 的收益搜索）在 ./eventOptimize.ts —— 那份同样两边成对同步。
  */
+
 import {
     OVERHEAD_MS,
     RANK_LABELS,
-    baselineForScheme,
+    arrangeBest,
     deckPower,
+    dedupeSupports,
     LIVE_DEGRADED_NOTE,
+    NORMAL_RATING_BASELINE_NOTE,
     deckSkillBaseline,
     expectedScoreBaseline,
     hasDuplicateCharacter,
@@ -19,7 +22,6 @@ import {
     memberPower,
     playsPerHour,
     scoreRank,
-    skillBaselineNote,
     supportRates,
     type ChartEfficiency,
     type DeckPower,
@@ -27,15 +29,19 @@ import {
     type DeckScheme,
     type OwnedMember,
     type OwnedSupport,
-    type SkillBaseline,
 } from './deck';
 export type { DeckScheme } from './deck';
 import { optimizeEvent } from './eventOptimize';
 import type { GameAccountCardsData, GameAccountItemsData } from './types';
 import type { MasterBundle } from './types';
+import type { LiveScoreKitPayload } from './liveScoreTypes';
 
 /**
  * 组卡器的搜索（**普通模式**：最高综合力 + 效率曲）。
+ *
+ * 普通模式的评级口径：**评级与出分一律按该队各槽的实际 live 技能基准**（各卡在该卡技能等级下的
+ * 无条件得分比率，见 deck.ts 的 `NORMAL_RATING_BASELINE_NOTE`）—— 普通模式没有「基准取序」，
+ * 不受 `scheme` / `skillBaselinePercent` / 精度档影响；那两个字段只在活动模式里起作用。
  *
  * 活动模式（自由live / 挑战live 的收益最大化）在 `./eventOptimize`，本文件只负责分发过去。
  *
@@ -54,8 +60,6 @@ const MEMBER_POOL = 18;
 const SUPPORT_POOL = 12;
 /** 预选出的留影组合数（对每个成员组合都试这几组） */
 const SUPPORT_COMBOS = 8;
-/** 全量模型下，对排名前几套队伍再试一遍「谁是队长」（每套 5 次评估） */
-const LEADER_TRIALS = 8;
 
 export interface DeckSuggestion {
     members: OwnedMember[];
@@ -94,10 +98,19 @@ export interface OptimizeEvent {
     bonusBandIds?: number[];
     /** 活动挑战曲池（MasterChallengeMusic）；缺省 = 不出挑战榜 */
     challengeMusicIds?: number[];
+    /** 活动种类（1=挑战live 2=试炼live）；试炼活动的「最大出分」用它选文案 */
+    eventType?: number;
+    /** 试炼曲池（MasterTryMusic）；试炼活动没有挑战曲，组卡按这组曲求出分最大队 */
+    trialMusicIds?: number[];
 }
 
-/** 收益表的指标：最高点数 / 最高道具量 / 两者相加最大 */
-export type EventMetric = 'pt' | 'items' | 'sum';
+/**
+ * 收益表的指标：最高点数 / 最高道具量 / 两者相加最大 / **最高可达评级**。
+ *
+ * 前三个按收益排；`rank` 是**评级优先**的一张表（自由live 才有，挑战榜不出）：
+ * 每曲取可达的最高评级、同评级里加成（点+交换所）最高的编队，行按评级优先、同级时长最短排。
+ */
+export type EventMetric = 'pt' | 'items' | 'sum' | 'rank' | 'score';
 /** 一组榜的范围：自由live 全曲池 / 自由live 活动加成乐队 / 挑战live 活动挑战曲 */
 export type EventBoardScope = 'free-all' | 'free-band' | 'challenge';
 
@@ -122,15 +135,34 @@ export interface EventPick {
     power: number;
     playMs: number;
     playsPerHour: number;
-    /** 该评级的原始点数/道具（未乘加成） */
+    /** 单局收益：**已乘该编队加成并按游戏口径下取整**（点数整笔、道具逐种类；直接用，别再乘一遍） */
     pointsPerPlay: number;
     itemsPerPlay: number;
-    /** 实际收益：已乘 (1+活动点加成) / (1+交换所加成) */
+    /** 实际收益：取整后的单局 × 局/时 */
     pointsPerHour: number;
     itemsPerHour: number;
     /** pt/ptMax + 道具/道具Max（ptMax/itemsMax 看所在榜） */
     sumScore: number;
     drops: Array<{ name: string; perPlay: number }>;
+    /** 只有「最大出分」有：同一编队在不同技能触发顺序下的出分对照 */
+    orderScores?: OrderScoreBreakdown;
+}
+
+/**
+ * 「最大出分」专用：同一支队伍在不同**技能触发顺序**下的出分对照。
+ * `order` 是相对展示顺序的排列（1 起数）；`[1,2,3,4,5]` = 结果里的这套摆法（最优）。
+ */
+export interface OrderScoreGroup {
+    order: number[];
+    score: number;
+    count: number;
+}
+
+export interface OrderScoreBreakdown {
+    orders: OrderScoreGroup[];
+    best: number;
+    worst: number;
+    mean: number;
 }
 
 export interface EventTable {
@@ -138,7 +170,11 @@ export interface EventTable {
     rows: EventPick[];
 }
 
-/** 一组榜：一个范围 × 三张表（点数 / 道具 / 相加）＋ 该范围的归一化基准 */
+/**
+ * 一组榜：一个范围 × 三张收益表（点数 / 道具 / 相加）＋ 该范围的归一化基准。
+ * **自由live 的两组榜多一张「最高可达评级」表**（metric `'rank'`，评级优先、不按收益排）；
+ * 挑战榜只有三张。
+ */
 export interface EventBoard {
     scope: EventBoardScope;
     title: string;
@@ -161,16 +197,24 @@ export interface OptimizeInput {
     tgwCardRank?: number;
     /**
      * 搜索方案（**按精准度编号：0 最准**）：
-     * 0 全曲+实际基准 / 1 均值基准取序（卡库练度识别）/ 2 曲长前 50+两档加成队 /
-     * 3 基准取序（可自定义，bot 固定用）/ 4 队伍反采（先编队伍反推歌曲）。
-     * 缺省 3（= bot 的口径，各槽默认 +60%；网页 UI 的默认方案是 1，由界面显式传入）。
+     * 0 全曲+实际基准 / 1 暴力枚举（全 HD/EX 谱面、零池剪枝）/ 2 均值基准取序（卡库练度识别）/
+     * 3 曲长前 50+两档加成队 / 4 基准取序（可自定义，bot 固定用）/ 5 队伍反采（先编队伍反推歌曲）。
+     * 缺省 4（= bot 的口径，各槽默认 +60%；网页 UI 的默认方案是 2，由界面显式传入）。
+     * **只影响活动模式**：普通模式的评级一律按各队实际 live 技能基准算，见文件头。
      */
     scheme?: DeckScheme;
     /**
-     * **方案3 专用**：五槽技能基准手填值（% 数组，60 = +60%；与参考站「五项手填值」同款口径）。
-     * 缺省 [60,60,60,60,60]。其余方案忽略它（按各卡 live 技能/50%）。
+     * **活动模式的方案4 专用**：五槽技能基准手填值（% 数组，60 = +60%；与参考站「五项手填值」
+     * 同款口径）。缺省 [60,60,60,60,60]。其余方案忽略它（按各卡 live 技能/50%）；
+     * 普通模式也忽略它（评级走实际基准）。
      */
     skillBaselinePercent?: number[];
+    /** 逐键计分套件（`/live-score-kit`）；只有「最大出分」用得上 */
+    liveScoreKit?: LiveScoreKitPayload;
+    /** 「最大出分」的回忆点数（可选输入）：角色 id → 点数、曲 id → 点数；缺省全 0 */
+    memories?: { characters: Record<number, number>; music: Record<number, number> };
+    /** 「最大出分」的搜索难度（0=EZ…3=EX）；缺省四难度全算 */
+    difficulties?: number[];
 }
 
 /**
@@ -229,12 +273,13 @@ export function optimize(input: OptimizeInput): OptimizeResult {
     const { bundle, charts } = input;
     const mode = 'normal' as const;
     const precision: DeckPrecision = input.precision ?? 'precise';
-    const scheme: DeckScheme = input.scheme ?? 3;
-    const baseline = baselineForScheme(scheme, precision, input.skillBaselinePercent);
+    // 普通模式不看 `scheme` / `skillBaselinePercent`：这里没有「基准取序」那回事，
+    // 评级一律按各队实际 live 技能基准算（见下方 pickSongs 调用与 NORMAL_RATING_BASELINE_NOTE）。
     const notes: string[] = [];
 
     const members = input.cards.members.map(m => ({ cardId: m[0], level: m[1], training: m[2], awakening: m[3], liveSkillLevel: m[4] }));
-    const supports = input.cards.supports.map(s => ({ cardId: s[0], level: s[1], limitBreak: s[2] }));
+    // 留影卡去重（「支援卡不重复」的兜底：池子直接取自账号列表，上游真出现重复行也不能出非法队）
+    const supports = dedupeSupports(input.cards.supports.map(s => ({ cardId: s[0], level: s[1], limitBreak: s[2] })));
     const characterRanks = new Map(input.cards.characters.map(c => [c[0], c[1]]));
     const bandItemLevels = new Map(input.items.bandItems.map(b => [b[0], b[1]]));
 
@@ -245,10 +290,8 @@ export function optimize(input: OptimizeInput): OptimizeResult {
     notes.push(
         '这是**启发式推荐**：先从卡库里按单卡价值筛出候选，再在小候选池上穷举组合，不保证是全局最优解。'
     );
-    notes.push(
-        skillBaselineNote(scheme, precision, input.skillBaselinePercent) + '队伍之间的比较是公平的，但绝对分数会与游戏有出入。'
-    );
-    if (baseline === 'live' && !liveSkillsAvailable(bundle)) notes.push(LIVE_DEGRADED_NOTE);
+    notes.push(NORMAL_RATING_BASELINE_NOTE + '队伍之间的比较是公平的，但绝对分数会与游戏有出入。');
+    if (!liveSkillsAvailable(bundle)) notes.push(LIVE_DEGRADED_NOTE);
 
     // ---- 剪枝：普通模式没有活动加成，单卡价值就是它自己的卡力 / 支援率 ----
     const memberValue = (m: OwnedMember): number => memberPower(bundle, m)?.total ?? 0;
@@ -265,16 +308,23 @@ export function optimize(input: OptimizeInput): OptimizeResult {
 
     // ---- 留影候选组合：也先按单卡价值剪枝，再取前若干组 ----
     let supportCombos: OwnedSupport[][];
+    /** 留影小池 —— 枚举只试其中几组组合，全量档的排列优化还会拿它做「留影替换」的候选 */
+    let supportPool: OwnedSupport[] = [];
+    /** 留影全池扫描挑出来的队（全量档无条件排列） */
+    let scannedDecks: DeckSuggestion[] = [];
     if (supports.length >= DECK_SIZE) {
         const rankedSupports = [...supports].sort((a, b) => supportValue(b) - supportValue(a));
-        const supportPool = rankedSupports.slice(0, SUPPORT_POOL);
+        supportPool = rankedSupports.slice(0, SUPPORT_POOL);
         supportCombos = [];
         for (const combo of combinationIndices(supportPool.length, DECK_SIZE)) {
             supportCombos.push(combo.map(i => supportPool[i]));
             if (supportCombos.length >= SUPPORT_COMBOS) break;
         }
         if (supports.length > SUPPORT_POOL) {
-            notes.push(`留影卡共 ${supports.length} 张，筛出前 ${SUPPORT_POOL} 张、取其中前 ${supportCombos.length} 组参与比较。`);
+            notes.push(
+                `留影卡共 ${supports.length} 张，筛出前 ${SUPPORT_POOL} 张、取其中前 ${supportCombos.length} 组参与比较；` +
+                    `排名靠前的成员组合另做一次全池留影扫描。`
+            );
         }
         // 再补一组「支援率最高」的：上面的排序混了活动加成，纯卡力最优的那组可能被挤掉
         const byRate = [...supports].sort(
@@ -315,10 +365,67 @@ export function optimize(input: OptimizeInput): OptimizeResult {
 
     decks.sort((a, b) => b.score - a.score);
 
-    // 全量模型下队长技能只由**队长**那张卡决定，所以挑完队伍还要再选一次「谁是队长」。
-    // 只在排名靠前的几套上试（每套 5 次），不给整个枚举过程乘以 5。
+    // ---- 留影组合盲区：上面每个成员组合只试了 9 组（「前四位固定、只换末位」+ 纯支援率那组），
+    // 对**排名靠前的成员组合**再把留影小池的组合全扫一遍（C(12,5)=792 组），每组留前几名进排列优化。
+    // 实测：不扫的话普通模式会丢 ~1.7% 综合力，连冠军都会被这一层采样换掉。
+    // 留影与「打哪首歌」无关（精度档也无关），所以两种精度都做；成本 40×792 次评估，约 0.5 秒。
+    if (supportPool.length >= DECK_SIZE) {
+        /** 前几名成员组合做全池留影扫描、每个组合留几组 */
+        const SCAN_MEMBER_SETS = 40;
+        const SCAN_KEEP = 4;
+        const bestOfSet = new Map<string, DeckSuggestion>();
+        for (const deck of decks) {
+            const key = deck.members.map(m => m.cardId).join('-');
+            const cur = bestOfSet.get(key);
+            if (!cur || deck.score > cur.score) bestOfSet.set(key, deck);
+        }
+        const topSets = [...bestOfSet.values()].sort((a, b) => b.score - a.score).slice(0, SCAN_MEMBER_SETS);
+        const seenKeys = new Set(decks.map(d => `${d.members.map(m => m.cardId).join('-')}/${d.supports.map(s => s.cardId).join('-')}`));
+        /** 扫描挑出来的队：全量档里**无条件**进排列优化（自然摆法的分低估了它们的排列红利） */
+        scannedDecks = [];
+        for (const setDeck of topSets) {
+            // 扫描按**自然摆法**比（成员力降序 ↔ 留影支援率降序）：排列的红利各组合不一样，
+            // 拿池序乱摆的分数挑前几名会把「摆好了才赢」的组合筛掉（实测踩过）。
+            const members = [...setDeck.members].sort(
+                (a, b) => (memberPower(bundle, b)?.total ?? 0) - (memberPower(bundle, a)?.total ?? 0) || a.cardId - b.cardId
+            );
+            const rateOf = (s: OwnedSupport): number => supportRates(bundle, s).reduce((x, y) => x + y, 0);
+            const scanned: Array<{ supports: OwnedSupport[]; power: DeckPower; score: number }> = [];
+            for (const combo of combinationIndices(supportPool.length, DECK_SIZE)) {
+                const snapSet = combo
+                    .map(i => supportPool[i])
+                    .sort((a, b) => rateOf(b) - rateOf(a) || a.cardId - b.cardId);
+                const power = deckPower(bundle, {
+                    members,
+                    supports: snapSet,
+                    characterRanks,
+                    bandItemLevels,
+                    precision,
+                    tgwCardRank: input.tgwCardRank,
+                });
+                scanned.push({ supports: snapSet, power, score: power.total });
+            }
+            scanned.sort((a, b) => b.score - a.score);
+            for (const pick of scanned.slice(0, SCAN_KEEP)) {
+                const key = `${members.map(m => m.cardId).join('-')}/${pick.supports.map(s => s.cardId).join('-')}`;
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                const deck: DeckSuggestion = { members, supports: pick.supports, power: pick.power, bonus: null, score: pick.score };
+                decks.push(deck);
+                scannedDecks.push(deck);
+            }
+        }
+        decks.sort((a, b) => b.score - a.score);
+    }
+
+    // ---- 全量档：排列优化（成员↔留影配对 + 队长；见 deck.ts 的 arrangeBest） ----
+    // ⚠ 老写法只试「把某张卡挪到队首」的 5 种轮换、留影顺序完全不动 —— 同一套队换个摆法综合力能差
+    // 6% 上下（支援率/类型链接吃同位置配对），**排名本身都会被这个差搅乱**：实测未排列榜第一的队
+    // 排列后只有 812,809，而未排列榜第 22 名的队排列后到 866,186（+6.6%）才是真冠军。
+    // 窗口自适应：排列红利不超过窗口系数（先给 3%、随观察到的最大红利上调），只排列「有可能超过
+    // 当前最优」的队；每轮把新进入窗口的队补上，直到没有新队为止。
     if (precision === 'full') {
-        const evaluate = (members: OwnedMember[], supports2: OwnedSupport[]) =>
+        const evaluate = (members: OwnedMember[], supports2: OwnedSupport[]): number =>
             deckPower(bundle, {
                 members,
                 supports: supports2,
@@ -326,25 +433,39 @@ export function optimize(input: OptimizeInput): OptimizeResult {
                 bandItemLevels,
                 precision,
                 tgwCardRank: input.tgwCardRank,
-            });
+            }).total;
 
-        for (const deck of decks.slice(0, LEADER_TRIALS)) {
-            let bestMembers = deck.members;
-            let bestPower = deck.power;
-            let bestScore = deck.score;
-            // 依次把每张卡放到队首当队长，取综合力最高的那个排法
-            for (const m of deck.members) {
-                const ordered = [m, ...deck.members.filter(x => x !== m)];
-                const power = evaluate(ordered, deck.supports);
-                if (power.total > bestScore) {
-                    bestMembers = ordered;
-                    bestPower = power;
-                    bestScore = power.total;
+        const sorted = [...decks].sort((a, b) => b.score - a.score);
+        const done = new Set<DeckSuggestion>();
+        let bestScore = sorted[0]?.score ?? 0;
+        // 排列红利观察值起步给 10%：窗口只用来挡「明显没戏」的队，挡错了会把冠军漏掉（实测踩过：
+        // 扫描队的自然摆法分低估了它的排列红利，`1.03` 的窗口直接把它筛出去了）
+        let maxGain = 1.1;
+        for (let round = 0; round < 4; round++) {
+            const window = round === 0
+                ? [...scannedDecks, ...sorted.filter(d => d.score * maxGain > bestScore)]
+                : sorted.filter(d => !done.has(d) && d.score * maxGain > bestScore);
+            if (!window.length) break;
+            for (const deck of window) {
+                done.add(deck);
+                const arranged = arrangeBest(bundle, deck.members, deck.supports, evaluate, supportPool);
+                if (arranged.power / deck.score > maxGain) maxGain = arranged.power / deck.score;
+                if (arranged.power > deck.score) {
+                    deck.members = arranged.members;
+                    deck.supports = arranged.supports;
+                    deck.score = arranged.power;
+                    // 明细（出图/界面摊开）要的是 deckPower 的结构，重算一次拿它
+                    deck.power = deckPower(bundle, {
+                        members: arranged.members,
+                        supports: arranged.supports,
+                        characterRanks,
+                        bandItemLevels,
+                        precision,
+                        tgwCardRank: input.tgwCardRank,
+                    });
                 }
+                if (arranged.power > bestScore) bestScore = arranged.power;
             }
-            deck.members = bestMembers;
-            deck.power = bestPower;
-            deck.score = bestScore;
         }
         decks.sort((a, b) => b.score - a.score);
     }
@@ -377,7 +498,10 @@ export function optimize(input: OptimizeInput): OptimizeResult {
         ? pickSongs(
               topDecks[0],
               charts,
-              deckSkillBaseline(bundle, topDecks[0].members, baseline),
+              // 评级与出分按**该队各槽的实际 live 技能基准**，与搜索方案/精度无关
+              //（普通模式没有「取序」；方案里的手填/常数基准只在活动模式的搜索里起作用）。
+              // 旧版 bundle（v3，无 live 技能数据）时 deckSkillBaseline 会回退统一 +60%，并出说明。
+              deckSkillBaseline(bundle, topDecks[0].members, 'live'),
               mode,
               10,
               precision === 'full' ? powerForSong : undefined
@@ -397,7 +521,7 @@ function sortPicksByDifficulty(group: SongGroup): void {
 function pickSongs(
     deck: DeckSuggestion,
     charts: ChartEfficiency[],
-    /** 该队的技能基准（逐槽倍率；方案0 = 统一 60%、方案1~3 = 各卡 live 技能/50%） */
+    /** 该队的技能基准（逐槽倍率；普通模式 = 该队各槽的实际 live 技能，旧版 bundle 回退统一 +60%） */
     skills: number[],
     mode: 'normal',
     limit: number,

@@ -44,7 +44,7 @@ function router(routes: Record<string, unknown>): Responder {
   }
 }
 
-describe('查曲 / 随机曲 / 曲效率', () => {
+describe('查曲（含 -r 随机）/ 曲表', () => {
   let app: TestApp
   beforeAll(async () => {
     app = await createTestApp(router({
@@ -91,45 +91,35 @@ describe('查曲 / 随机曲 / 曲效率', () => {
     expect(replies.join('')).toContain(MESSAGES.emptyText)
   })
 
-  it('随机曲不带筛选词时不发 id 字段', async () => {
-    await app.app.mock.client('10000').receive('随机曲')
+  it('查曲 -r：写在最前面（Koishi 的选项通道）也能认，不带筛选词时不发 id 字段', async () => {
+    await app.app.mock.client('10000').receive('查曲 -r')
     const body = app.bodyFor('/songRandom') as Record<string, unknown>
     expect(body).toEqual({ displayedServerList: ALL_SERVERS, compress: true })
     expect('id' in body).toBe(false)
   })
 
-  it('随机曲带筛选词与服务器时两者都发', async () => {
+  it('查曲 -r：写在查询词后面（parseArgs 自己剥）带筛选词与服务器时两者都发', async () => {
     // lv25 是后端认的筛选词（写在 id 里，数字以外的文本由后端当搜索词）
-    await app.app.mock.client('10000').receive('随机曲 lv25 jp')
+    await app.app.mock.client('10000').receive('查曲 lv25 -r jp')
     expect(app.bodyFor('/songRandom')).toMatchObject({ id: 'lv25', displayedServerList: ['jp'] })
   })
 
-  it('曲效率只发 displayedServerList（服务器只决定显示语言）', async () => {
-    await app.app.mock.client('10000').receive('曲效率')
+  it('曲表 效率：只发 displayedServerList（服务器只决定显示语言）', async () => {
+    await app.app.mock.client('10000').receive('曲表 效率')
     expect(app.bodyFor('/songMeta')).toEqual({
       displayedServerList: ALL_SERVERS,
       compress: true,
     })
-  })
 
-  it('旧名 曲表 / 分数表 / 查询分数表 仍然指向曲效率，并能限定服务器', async () => {
-    // 这个端点的语义从「全歌曲表」换成了「效率排行」，旧名保留只是为了不让人撞上「未知指令」
-    const client = app.app.mock.client('10000')
-    for (const alias of ['曲表', '分数表', '查询分数表']) {
-      const before = app.requests.length
-      await client.receive(alias)
-      expect(app.requests.length - before, alias).toBe(1)
-      expect(app.requests[app.requests.length - 1].url).toContain('/songMeta')
-    }
-
-    await client.receive('曲表 tw jp')
+    await app.app.mock.client('10000').receive('曲表 效率 tw jp')
     expect(app.bodyFor('/songMeta')).toMatchObject({ displayedServerList: ['tw', 'jp'] })
   })
 
-  it('曲效率只认服务器，多写的词明确报错而不是默默吞掉', async () => {
+  it('曲表 效率只认服务器，多写的词明确报错而不是默默吞掉', async () => {
     const app = await createTestApp(router({ '/songMeta': IMAGE }))
     const before = app.requests.length
-    expect((await app.app.mock.client('10000').receive('曲效率 迷星叫')).join('')).toContain('不接受查询词')
+    expect((await app.app.mock.client('10000').receive('曲表 效率 迷星叫')).join(''))
+      .toContain(MESSAGES.chartEfficiencyArgsOnly)
     expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
@@ -142,7 +132,7 @@ describe('查曲 / 随机曲 / 曲效率', () => {
   })
 })
 
-describe('查谱面 / 谱面数据', () => {
+describe('查谱面', () => {
   it('用歌名查谱面：一步交给 /songChart（不再先调 /fuzzySearch）', async () => {
     const app = await createTestApp(router({ '/songChart': IMAGE }))
     const replies = await app.app.mock.client('10000').receive('查谱面 诗超绊 ex')
@@ -258,96 +248,6 @@ describe('查谱面 / 谱面数据', () => {
     await app.dispose()
   })
 
-  it('谱面数据把 JSON 摘要成文字', async () => {
-    const app = await createTestApp(router({
-      '/songChartData': jsonSuccess({
-        meta: {
-          musicId: 100008,
-          difficulty: 'expert',
-          level: 26,
-          title: '诗超绊',
-          durationMs: 128002,
-          laneCount: 24,
-          counts: { Normal: 363, Flick: 124, SlideBegin: 84, Zero: 0 },
-          bpm: [{ bpm: 190, timeStartMs: 0, timeEndMs: 108632 }, { bpm: 146.72999572753906, timeStartMs: 108632, timeEndMs: 128002 }],
-          feverCount: 3,
-          slideCount: 115,
-        },
-        simple: {},
-      }),
-    }))
-    const replies = await app.app.mock.client('10000').receive('谱面数据 100008 ex')
-    const text = replies.join('')
-
-    expect(text).toContain('诗超绊')
-    expect(text).toContain('expert')
-    expect(text).toContain('Lv.26')
-    expect(text).toContain('2:08')
-    expect(text).toContain('190')
-    expect(text).toContain('146.73')
-    expect(text).toContain('普通 363')
-    expect(text).toContain('Flick 124')
-    // 0 值不该出现在摘要里
-    expect(text).not.toContain('Zero')
-    expect(app.bodyOf(0)).toEqual({
-      displayedServerList: ALL_SERVERS,
-      id: '100008',
-      difficultyId: 3,
-      mirror: false,
-      format: 'simple',
-    })
-    await app.dispose()
-  })
-
-  it('谱面数据的 BPM 也能读 simple.bpm 那种 {segments, value} 形状', async () => {
-    const app = await createTestApp(router({
-      '/songChartData': jsonSuccess({
-        meta: { musicId: 1, title: 'x', difficulty: 'expert' },
-        simple: { bpm: { segments: [{ bpm: 180, timeStartMs: 0, timeEndMs: 1000 }], value: 180 } },
-      }),
-    }))
-    const text = (await app.app.mock.client('10000').receive('谱面数据 1')).join('')
-    expect(text).toContain('BPM: 180')
-    await app.dispose()
-  })
-
-  it('谱面数据的 -m 生效（-m 由插件自己解析）', async () => {
-    const app = await createTestApp(router({ '/songChartData': jsonSuccess({ meta: { title: 'x', musicId: 1, difficulty: 'expert' } }) }))
-    const replies = await app.app.mock.client('10000').receive('谱面数据 100008 ex -m')
-    expect(app.bodyOf(0)).toMatchObject({ mirror: true, difficultyId: 3 })
-    expect(replies.join('')).toContain('镜像')
-    await app.dispose()
-  })
-
-  it('谱面数据也能限定服务器', async () => {
-    const app = await createTestApp(router({ '/songChartData': jsonSuccess({ meta: { title: 'x', musicId: 1, difficulty: 'expert' } }) }))
-    await app.app.mock.client('10000').receive('谱面数据 100008 ex jp')
-    expect(app.bodyOf(0)).toMatchObject({ displayedServerList: ['jp'] })
-    await app.dispose()
-  })
-
-  it('谱面数据遇到后端失败时透出后端文案', async () => {
-    const app = await createTestApp(router({ '/songChartData': jsonFailed('错误: 歌曲不存在') }))
-    const replies = await app.app.mock.client('10000').receive('谱面数据 999999 ex')
-    expect(replies.join('')).toContain('错误: 歌曲不存在')
-    await app.dispose()
-  })
-
-  it('谱面数据的歌名与认不出的词都作为查询词发给后端（不再本地拦下）', async () => {
-    const app = await createTestApp(router({
-      '/songChartData': jsonFailed('错误: 匹配到多首歌曲, 请用 songId 精确指定: 100008 诗超绊'),
-    }))
-    const client = app.app.mock.client('10000')
-
-    const replies = await client.receive('谱面数据 诗超绊')
-    expect(app.bodyOf(0)).toMatchObject({ id: '诗超绊' })
-    // 多命中时后端会给一句带候选 ID 的文案，插件原样透出
-    expect(replies.join('')).toContain('请用 songId 精确指定')
-
-    await client.receive('谱面数据 100008 xx')
-    expect(app.bodyOf(1)).toMatchObject({ id: '100008 xx' })
-    await app.dispose()
-  })
 })
 
 describe('卡牌 / 卡池 / 贴纸 / 抽卡', () => {
@@ -524,20 +424,20 @@ describe('角色 / 活动', () => {
     await app.dispose()
   })
 
-  it('活动歌榜与活动推荐是单服端点，服务器走单值列表，参数按顺序解析', async () => {
+  it('歌榜与曲表都是单服端点，服务器走单值列表，参数按顺序解析', async () => {
     const app = await createTestApp(router({ '/eventSongRanking': IMAGE, '/eventRecommend': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    // 什么都不写 -> 前十 + 当前活动
-    await client.receive('活动歌榜')
+    // 歌榜 什么都不写 -> 前十 + 当前活动
+    await client.receive('歌榜')
     expect(app.bodyFor('/eventSongRanking')).toEqual({ displayedServerList: ['tw'], compress: true })
 
     // 第一个数字是名次
-    await client.receive('活动歌榜 100')
+    await client.receive('歌榜 100')
     expect(app.bodyFor('/eventSongRanking')).toEqual({ displayedServerList: ['tw'], rank: 100, compress: true })
 
     // 第二个数字才是活动 ID
-    await client.receive('活动歌榜 100 123 jp')
+    await client.receive('歌榜 100 123 jp')
     expect(app.bodyFor('/eventSongRanking')).toEqual({
       displayedServerList: ['jp'],
       rank: 100,
@@ -545,10 +445,11 @@ describe('角色 / 活动', () => {
       compress: true,
     })
 
-    await client.receive('活动推荐')
+    // 曲表 不带参数 -> 当前活动的推荐曲
+    await client.receive('曲表')
     expect(app.bodyFor('/eventRecommend')).toEqual({ displayedServerList: ['tw'], compress: true })
 
-    await client.receive('活动推荐 456 jp')
+    await client.receive('曲表 456 jp')
     expect(app.bodyFor('/eventRecommend')).toEqual({ displayedServerList: ['jp'], id: 456, compress: true })
     await app.dispose()
   })
@@ -557,7 +458,7 @@ describe('角色 / 活动', () => {
     const app = await createTestApp(router({ '/eventSongRanking': IMAGE, '/eventRecommend': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('活动歌榜 100 夏日祭 jp')
+    await client.receive('歌榜 100 夏日祭 jp')
     expect(app.bodyFor('/eventSongRanking')).toEqual({
       displayedServerList: ['jp'],
       rank: 100,
@@ -565,20 +466,8 @@ describe('角色 / 活动', () => {
       compress: true,
     })
 
-    await client.receive('活动推荐 夏日祭')
+    await client.receive('曲表 夏日祭')
     expect(app.bodyFor('/eventRecommend')).toEqual({ displayedServerList: ['tw'], id: '夏日祭', compress: true })
-    await app.dispose()
-  })
-
-  it('旧名 活动榜线 与别名 推荐曲 仍然可用', async () => {
-    const app = await createTestApp(router({ '/eventSongRanking': IMAGE, '/eventRecommend': IMAGE }))
-    const client = app.app.mock.client('10000')
-
-    await client.receive('活动榜线')
-    expect(app.requests[app.requests.length - 1].url).toContain('/eventSongRanking')
-
-    await client.receive('推荐曲')
-    expect(app.requests[app.requests.length - 1].url).toContain('/eventRecommend')
     await app.dispose()
   })
 
@@ -587,12 +476,12 @@ describe('角色 / 活动', () => {
     const client = app.app.mock.client('10000')
     const before = app.requests.length
 
-    // 活动歌榜 收两个数字（名次 + 活动 ID），多出来不猜；ID 与活动名也不能同时给
-    expect((await client.receive('活动歌榜 100 1 2')).join('')).toContain(MESSAGES.eventRankArgsOnly)
-    expect((await client.receive('活动歌榜 100 1 夏日祭')).join('')).toContain(MESSAGES.eventRankArgsOnly)
-    // 活动推荐 只收一个活动（ID 或名字）
-    expect((await client.receive('活动推荐 1 2')).join('')).toContain(MESSAGES.eventIdOnly)
-    expect((await client.receive('活动推荐 1 夏日祭')).join('')).toContain(MESSAGES.eventIdOnly)
+    // 歌榜 收两个数字（名次 + 活动 ID），多出来不猜；ID 与活动名也不能同时给
+    expect((await client.receive('歌榜 100 1 2')).join('')).toContain(MESSAGES.eventRankArgsOnly)
+    expect((await client.receive('歌榜 100 1 夏日祭')).join('')).toContain(MESSAGES.eventRankArgsOnly)
+    // 曲表 只收一个活动（ID 或名字）
+    expect((await client.receive('曲表 1 2')).join('')).toContain(MESSAGES.eventIdOnly)
+    expect((await client.receive('曲表 1 夏日祭')).join('')).toContain(MESSAGES.eventIdOnly)
     expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
@@ -744,28 +633,28 @@ describe('关键词', () => {
 })
 
 describe('排行 / 玩家', () => {
-  it('查排行是单服端点：服务器走单值列表，默认 tw', async () => {
+  it('歌榜 单曲是单服端点：服务器走单值列表，默认 tw', async () => {
     const app = await createTestApp(router({ '/songRanking': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('查排行 100001')
+    await client.receive('歌榜 单曲 100001')
     expect(app.bodyFor('/songRanking')).toEqual({ displayedServerList: ['tw'], id: '100001', compress: true })
 
-    await client.receive('查排行 100001 jp')
+    await client.receive('歌榜 单曲 100001 jp')
     expect(app.bodyFor('/songRanking')).toEqual({ displayedServerList: ['jp'], id: '100001', compress: true })
     await app.dispose()
   })
 
-  it('查排行也能传歌名（只在该服索引里搜），空查询词被拦下', async () => {
+  it('歌榜 单曲也能传歌名（只在该服索引里搜），缺歌名时给用法而不是发请求', async () => {
     const app = await createTestApp(router({ '/songRanking': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('查排行 迷星叫 jp')
+    await client.receive('歌榜 单曲 迷星叫 jp')
     expect(app.bodyFor('/songRanking')).toEqual({ displayedServerList: ['jp'], id: '迷星叫', compress: true })
 
-    // 只写服务器（多个 token 全被剥光）时不发请求，直接提示缺查询词
+    // 只写「单曲」与服务器时不发请求，直接提示缺歌名
     const before = app.requests.length
-    expect((await client.receive('查排行 tw jp')).join('')).toContain(MESSAGES.emptyText)
+    expect((await client.receive('歌榜 单曲 tw jp')).join('')).toContain(MESSAGES.missingRankSong)
     expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
@@ -785,15 +674,51 @@ describe('排行 / 玩家', () => {
     await app.dispose()
   })
 
-  it('查玩家省略 ID 时带 userId（后端取默认绑定），不带玩家字段也不带服务器', async () => {
+  it('查玩家不写 ID 时不发请求，改为提示用「玩家状态」（只写服务器的写法也被这条盖住）', async () => {
+    const app = await createTestApp(router({ '/searchPlayer': IMAGE }))
+    const client = app.app.mock.client('10000')
+    const before = app.requests.length
+
+    for (const command of ['查玩家', '查玩家 jp']) {
+      expect((await client.receive(command)).join(''), command).toContain(MESSAGES.searchPlayerNeedsId)
+    }
+    expect(app.requests.length - before).toBe(0)
+    await app.dispose()
+  })
+
+  it('玩家状态：不写顺位 = 默认绑定（只带 userId，不带玩家字段也不带服务器）', async () => {
     const app = await createTestApp(router({ '/searchPlayer': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('查玩家')
+    await client.receive('玩家状态')
     const body = app.bodyFor('/searchPlayer') as Record<string, unknown>
     expect(body).toEqual({ userId: '10000', compress: true })
     expect('playerId' in body).toBe(false)
     expect('displayedServerList' in body).toBe(false)
+    await app.dispose()
+  })
+
+  it('玩家状态：写顺位 = 第 N 条绑定（userId + index 一起发，服务器由绑定决定）', async () => {
+    const app = await createTestApp(router({ '/searchPlayer': IMAGE }))
+    const client = app.app.mock.client('10000')
+
+    await client.receive('玩家状态 2')
+    const body = app.bodyFor('/searchPlayer') as Record<string, unknown>
+    expect(body).toEqual({ userId: '10000', index: 2, compress: true })
+    expect('displayedServerList' in body).toBe(false)
+    await app.dispose()
+  })
+
+  it('玩家状态只收顺位：玩家 ID / 非法写法给出提示而不是发请求', async () => {
+    const app = await createTestApp(router({ '/searchPlayer': IMAGE }))
+    const client = app.app.mock.client('10000')
+    const before = app.requests.length
+
+    // 4 位以上的数字是玩家 ID 的写法 —— 指路「查玩家」而不是猜
+    expect((await client.receive('玩家状态 2000000000')).join('')).toContain(MESSAGES.playerStatusIndexOnly)
+    expect((await client.receive('玩家状态 0')).join('')).toContain(MESSAGES.playerStatusUsage)
+    expect((await client.receive('玩家状态 abc')).join('')).toContain(MESSAGES.playerStatusUsage)
+    expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
 
@@ -815,28 +740,36 @@ describe('排行 / 玩家', () => {
 })
 
 describe('发名片 / b25 / 组卡 / 绑定管理', () => {
-  it('发名片：带 ID 时按首位推断服务器，不写服务器也把字段补上（后端这三条不自己推断）', async () => {
+  it('发名片只看绑定账号：不带玩家 ID 也不带服务器，不写页码 = 第 1 页（一次一张）', async () => {
     const app = await createTestApp(router({ '/playerCard': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('发名片 3000000000')
-    expect(app.bodyFor('/playerCard')).toEqual({ playerId: '3000000000', displayedServerList: ['en'], compress: true })
-
-    // 用户写了服务器就用用户的，推断让位
-    await client.receive('发名片 2000000000 jp')
-    expect(app.bodyFor('/playerCard')).toEqual({ playerId: '2000000000', displayedServerList: ['jp'], compress: true })
+    await client.receive('发名片')
+    const body = app.bodyFor('/playerCard') as Record<string, unknown>
+    expect(body).toEqual({ userId: '10000', page: 1, compress: true })
+    expect('playerId' in body).toBe(false)
+    expect('displayedServerList' in body).toBe(false)
     await app.dispose()
   })
 
-  it('发名片：页码写成「页2」，省略 ID 时带 userId', async () => {
+  it('发名片：裸数字是页码（不再是玩家 ID）', async () => {
     const app = await createTestApp(router({ '/playerCard': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('发名片 2000000000 页2')
-    expect(app.bodyFor('/playerCard')).toEqual({ playerId: '2000000000', page: 2, displayedServerList: ['tw'], compress: true })
+    await client.receive('发名片 2')
+    expect(app.bodyFor('/playerCard')).toEqual({ userId: '10000', page: 2, compress: true })
+    await app.dispose()
+  })
 
-    await client.receive('发名片')
-    expect(app.bodyFor('/playerCard')).toEqual({ userId: '10000', compress: true })
+  it('发名片：旧写法（页2）与写歪的页码给提示而不是发请求', async () => {
+    const app = await createTestApp(() => ok(textReply('不该被调用')))
+    const client = app.app.mock.client('10000')
+    const before = app.requests.length
+
+    for (const command of ['发名片 页2', '发名片 0', '发名片 1 2']) {
+      expect((await client.receive(command)).join(''), command).toContain(MESSAGES.invalidCardPage)
+    }
+    expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
 
@@ -878,7 +811,9 @@ describe('发名片 / b25 / 组卡 / 绑定管理', () => {
     const client = app.app.mock.client('10000')
     const before = app.requests.length
 
-    for (const command of ['查玩家 jp', '发名片 tw', 'b25 en', '组卡 活动 jp']) {
+    // 查玩家 不在此列：它必须写 ID，缺 ID 由 searchPlayerNeedsId 说明（见「排行 / 玩家」组）；
+    // 发名片 也不在：它只看绑定账号，压根不收服务器
+    for (const command of ['b25 en', '组卡 活动 jp']) {
       expect((await client.receive(command)).join(''), command).toContain(MESSAGES.serverNeedsPlayerId)
     }
     expect(app.requests.length - before).toBe(0)
@@ -906,11 +841,11 @@ describe('发名片 / b25 / 组卡 / 绑定管理', () => {
     await client.receive('绑定玩家 AB12CD34')
     expect(app.bodyFor('/playerBind/bind')).toEqual({ userId: '10000', code: 'AB12CD34' })
 
-    await client.receive('玩家绑定')
+    await client.receive('绑定列表')
     expect(app.bodyFor('/playerBind/list')).toEqual({ userId: '10000' })
 
-    // 别名 玩家状态 也在（老 tsugu 习惯）
-    await client.receive('玩家状态')
+    // 列表别名「玩家状态列表」还在 —— 「玩家状态」已经被拆出来的档案指令占名（见「排行 / 玩家」组）
+    await client.receive('玩家状态列表')
     expect(app.bodyFor('/playerBind/list')).toEqual({ userId: '10000' })
 
     await client.receive('默认玩家 2')
@@ -937,27 +872,27 @@ describe('发名片 / b25 / 组卡 / 绑定管理', () => {
 })
 
 describe('公告', () => {
-  it('公告列表默认 tw，可指定服务器', async () => {
+  it('公告 all 默认 tw，可指定服务器', async () => {
     const app = await createTestApp(router({ '/announcements': IMAGE }))
     const client = app.app.mock.client('10000')
 
-    await client.receive('公告列表')
+    await client.receive('公告 all')
     expect(app.bodyFor('/announcements')).toEqual({ displayedServerList: ['tw'], compress: true })
 
-    await client.receive('公告列表 jp')
+    await client.receive('公告 all jp')
     expect(app.bodyFor('/announcements')).toEqual({ displayedServerList: ['jp'], compress: true })
     await app.dispose()
   })
 
-  it('公告列表只认服务器，多写的词明确报错', async () => {
+  it('公告 all 只认服务器，多写的词回用法而不是发请求', async () => {
     const app = await createTestApp(router({ '/announcements': IMAGE }))
     const before = app.requests.length
-    expect((await app.app.mock.client('10000').receive('公告列表 23')).join('')).toContain('参数无法识别')
+    expect((await app.app.mock.client('10000').receive('公告 all 23')).join('')).toContain('公告 <公告ID>')
     expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
 
-  it('公告 <ID> [服务器] 查详情；公告 tw 等价于订阅', async () => {
+  it('公告 <ID> [服务器] 查详情；公告 <服务器> 是订阅开关（再发一次即退订）', async () => {
     const app = await createTestApp(router({ '/announcements': IMAGE }))
     const client = app.app.mock.client('10000', '20000')
 
@@ -975,11 +910,11 @@ describe('公告', () => {
     await client.receive('公告 "-1"')
     expect(app.bodyFor('/announcements')).toEqual({ displayedServerList: ['tw'], id: '-1', compress: true })
 
-    // 服务器词 → 订阅（不查后端）
+    // 服务器词 → 订阅（不查后端）；同一个服再发一次就是退订
     const before = app.requests.length
-    const replies = await client.receive('公告 tw')
+    expect((await client.receive('公告 tw')).join('')).toContain('已在本会话订阅公告推流：港澳台服')
+    expect((await client.receive('公告 tw')).join('')).toContain('已关闭本会话 [港澳台服] 的公告推流')
     expect(app.requests.length - before).toBe(0)
-    expect(replies.join('')).toContain('已在本会话订阅公告推流：港澳台服')
     await app.dispose()
   })
 
@@ -988,32 +923,29 @@ describe('公告', () => {
     const before = app.requests.length
 
     const text = (await app.app.mock.client('10000').receive('公告 -1')).join('')
-    expect(text).toContain('公告 最新')
+    expect(text).toContain('最新')
     expect(app.requests.length - before).toBe(0)
     await app.dispose()
   })
 
-  it('公告订阅 / 公告退订 明确指令，且退订只影响本会话', async () => {
+  it('订阅开关：给出的服全部已订阅才退订，否则订阅（不会误退已订阅的）', async () => {
     const app = await createTestApp(router({ '/announcements': IMAGE }))
     const client = app.app.mock.client('10000', '20000')
 
-    const subscribed = (await client.receive('公告订阅 tw jp')).join('')
+    const subscribed = (await client.receive('公告 tw jp')).join('')
     expect(subscribed).toContain('港澳台服、日服')
     // announcementStream 在测试里是关的，所以要提示一句收不到
     expect(subscribed).toContain(MESSAGES.subscriptionDisabled)
 
-    expect((await client.receive('公告退订 jp')).join('')).toContain('已关闭本会话 [日服] 的公告推流')
-    expect((await client.receive('公告退订 jp')).join('')).toContain('本会话没有订阅日服')
+    // tw 已订阅、kr 没有 → 不是「全部已订阅」，所以只补订阅 kr，tw 保持
+    const mixed = (await client.receive('公告 tw kr')).join('')
+    expect(mixed).toContain('已在本会话订阅公告推流：韩服')
+    expect(mixed).toContain('港澳台服、日服、韩服')
 
-    expect((await client.receive('公告退订')).join('')).toContain('已关闭本会话全部公告推流')
-    expect((await client.receive('公告退订')).join('')).toContain(MESSAGES.noSubscription)
-    await app.dispose()
-  })
-
-  it('公告订阅必须写服务器', async () => {
-    const app = await createTestApp(router({ '/announcements': IMAGE }))
-    const replies = await app.app.mock.client('10000', '20000').receive('公告订阅')
-    expect(replies.join('')).toContain(MESSAGES.missingSubscribeServer)
+    // 全部已订阅 → 退订这两个
+    const off = (await client.receive('公告 tw jp')).join('')
+    expect(off).toContain('已关闭本会话 [港澳台服、日服] 的公告推流')
+    expect(off).toContain('当前订阅：韩服')
     await app.dispose()
   })
 
@@ -1048,7 +980,7 @@ describe('公告推流接线', () => {
     expect(app.requests.filter(r => r.url.includes('/announcementStream/'))).toHaveLength(0)
 
     const client = app.app.mock.client('10000', '20000')
-    expect((await client.receive('公告订阅 tw jp')).join('')).toContain('已在本会话订阅公告推流')
+    expect((await client.receive('公告 tw jp')).join('')).toContain('已在本会话订阅公告推流')
 
     const opened = app.requests.filter(r => r.url.includes('/announcementStream/'))
     expect(opened.map(r => r.url)).toEqual([
@@ -1065,7 +997,7 @@ describe('公告推流接线', () => {
     expect(saved.channels['mock:20000'].servers).toEqual(['tw', 'jp'])
 
     // 退订后连接被断掉（收尾时 manager.stop() 也会清干净）
-    expect((await client.receive('公告退订')).join('')).toContain('已关闭本会话全部公告推流')
+    expect((await client.receive('公告 tw jp')).join('')).toContain('已关闭本会话')
 
     await app.dispose()
   })
@@ -1186,61 +1118,6 @@ describe('交友', () => {
   })
 })
 
-describe('后端状态', () => {
-  it('用 GET 打 /health 并展示四服版本与玩家数据源', async () => {
-    const app = await createTestApp(router({
-      '/health': jsonSuccess({
-        ok: true,
-        defaultServer: 'tw',
-        servers: ['tw', 'jp', 'kr', 'en'],
-        regions: {
-          tw: { version: 'abc123', resourceVersion: '1.0.0.105' },
-          jp: { version: 'def456', resourceVersion: '1.0.0.300' },
-        },
-        playerGateway: false,
-        upTimeS: 3700,
-      }),
-    }))
-    const replies = await app.app.mock.client('10000').receive('后端状态')
-    const text = replies.join('')
-
-    expect(app.requests[0].method).toBe('get')
-    expect(app.requests[0].url).toContain('/health')
-    expect(text).toContain('缺省区域: tw')
-    expect(text).toContain('港澳台服: abc123 / 1.0.0.105')
-    expect(text).toContain('日服: def456 / 1.0.0.300')
-    expect(text).toContain('站点公开接口')
-    expect(text).toContain('1 小时')
-    await app.dispose()
-  })
-
-  it('配了自建网关时如实说明', async () => {
-    const app = await createTestApp(router({ '/health': jsonSuccess({ ok: true, playerGateway: true, regions: {} }) }))
-    expect((await app.app.mock.client('10000').receive('后端状态')).join('')).toContain('自建网关')
-    await app.dispose()
-  })
-
-  it('后端是旧契约（/health 没有四区域列表）时提示版本不符与回退办法', async () => {
-    const app = await createTestApp(router({
-      '/health': jsonSuccess({ ok: true, region: 'tw', playerGateway: false, dataVersion: 'old' }),
-    }))
-    const text = (await app.app.mock.client('10000').receive('后端状态')).join('')
-
-    expect(text).toContain('不是本插件对应的契约版本')
-    expect(text).toContain('koishi-plugin-tomori-ournotes@1.0.0')
-    await app.dispose()
-  })
-
-  it('后端不可达时说清楚连不上哪个地址', async () => {
-    const app = await createTestApp(() => { throw new Error('connect ECONNREFUSED 127.0.0.1:3002') })
-    const text = (await app.app.mock.client('10000').receive('后端状态')).join('')
-    expect(text).toContain(MESSAGES.backendUnavailable)
-    expect(text).toContain('/health')
-    expect(text).toContain('ECONNREFUSED')
-    await app.dispose()
-  })
-})
-
 describe('占位桩指令', () => {
   it('tsugu 有但后端没实现的指令回复统一提示，且不发请求', async () => {
     const app = await createTestApp(() => ok(textReply('不该被调用')))
@@ -1254,14 +1131,14 @@ describe('占位桩指令', () => {
     await app.dispose()
   })
 
-  it('绑定管理不再是桩：玩家绑定 / 绑定玩家 走真端点', async () => {
+  it('绑定管理不再是桩：绑定列表 / 绑定玩家 走真端点', async () => {
     const app = await createTestApp(router({
       '/playerBind/list': textReply('已绑定的游戏账号'),
       '/playerBind/bind': textReply('绑定成功'),
     }))
     const client = app.app.mock.client('10000')
 
-    const list = (await client.receive('玩家绑定')).join('')
+    const list = (await client.receive('绑定列表')).join('')
     expect(list).not.toContain(MESSAGES.stubPrefix)
 
     const bind = (await client.receive('绑定玩家 AB12CD34')).join('')
@@ -1292,7 +1169,7 @@ describe('占位桩指令', () => {
   })
 
   it('stubCommands=false 时这些指令不再存在', async () => {
-    // 用一个仍然是桩的指令当样例（「查玩家」「玩家绑定」已经实现了，拿它们会因为错误的原因通过）
+    // 用一个仍然是桩的指令当样例（「查玩家」「绑定列表」已经实现了，拿它们会因为错误的原因通过）
     const app = await createTestApp(() => ok(textReply('不该被调用')), { stubCommands: false })
     const text = (await app.app.mock.client('10000').receive('lsycx')).join('')
     expect(text).not.toContain(MESSAGES.stubPrefix)
@@ -1335,7 +1212,7 @@ describe('消息设置：reply / at / compress', () => {
     const client = app.app.mock.client('10000')
     await client.receive('查曲 诗超绊')
     expect(app.bodyFor('/searchSong')).toMatchObject({ displayedServerList: ['jp'] })
-    await client.receive('查排行 100001')
+    await client.receive('歌榜 单曲 100001')
     expect(app.bodyFor('/songRanking')).toMatchObject({ displayedServerList: ['jp'] })
     await app.dispose()
   })

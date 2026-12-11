@@ -1,12 +1,13 @@
 /**
- * 玩家相关：查排行 / 查玩家（含网页账号包）/ 发名片 / b25 / 组卡 / 绑定管理。
+ * 玩家相关：歌榜 单曲（前十） / 查玩家（含网页账号包）/ 玩家状态（绑定账号档案）/ 发名片 / b25 / 组卡 / 绑定管理。
  *
  * 这些都是**动态用户数据**，一次只查一个服 —— 服务器用单值列表
  * `displayedServerList: [server]` 指定（后端单服端点取首个、不回退）。
  *
- * 四个「查玩家类」端点（/searchPlayer、/playerCard、/b25、/deckBuilder）共用
+ * 四个「玩家类」端点（/searchPlayer、/playerCard、/b25、/deckBuilder）共用
  * 一套目标解析（见后端 features/player/playerBind.ts 的 resolvePlayerTarget）：
- * 给 playerId 就用它，不给就带 userId 让后端取**默认绑定**。
+ * 给 playerId 就用它，不给就带 userId 让后端取**绑定**（带 index 取第 N 条，不带取默认）。
+ * 插件这边：发名片**只用绑定账号**（不发任意 ID），查玩家必须写 ID，玩家状态走 userId+顺位。
  */
 import { h } from 'koishi'
 import type { Context } from 'koishi'
@@ -18,7 +19,7 @@ import type { Config } from '../index'
 import { query, queryEntity } from '../backend'
 
 /**
- * 查排行：该曲前十用户的排行与出分（单服一图）。
+ * 歌榜 单曲：该曲前十用户的排行与出分（单服一图）。
  *
  * 歌名与数字 ID 都收：文本只在**这一个服**的索引里搜索，
  * 唯一命中出排行图，多命中出歌曲列表图。
@@ -32,14 +33,16 @@ export async function songRanking(
   return queryEntity(ctx, config, '/songRanking', [server], query_)
 }
 
-/** 玩家类端点共用的目标：显式 ID（可带服务器）或「绑定的默认账号」（userId） */
+/** 玩家类端点共用的目标：显式 ID（可带服务器）或「绑定账号」（userId，可带列表顺位 index） */
 export interface PlayerTarget {
-  /** 玩家 ID；省略 = 用绑定里的默认账号 */
+  /** 玩家 ID；省略 = 用绑定里的账号（见 userId / index） */
   playerId?: string
   /** 用户显式写的服务器 */
   server?: Server
-  /** QQ 号；playerId 省略时后端用它取默认绑定 */
+  /** QQ 号；playerId 省略时后端用它取绑定记录 */
   userId?: string
+  /** 绑定列表顺位（1 起）；只在不给 playerId 时有意义，省略 = 默认绑定那条 */
+  index?: number
 }
 
 /**
@@ -47,10 +50,10 @@ export interface PlayerTarget {
  *
  * `inferServer` 只有 /searchPlayer 用不到：**那个端点由后端按 ID 首位推断服务器**
  * （2→tw / 3→en / 4→kr，日服没有前缀规则），插件如果擅自填个默认服，
- * 等于把后端的推断机制废掉。其余三条端点后端只认显式服务器，
+ * 等于把后端的推断机制废掉。/playerCard、/b25、/deckBuilder 后端只认显式服务器，
  * 所以由插件补上同一套推断（见 inferServerFromPlayerId 的说明）。
  *
- * playerId 省略时**只发 userId**：服务器由后端从绑定记录里取（绑定里记着服）。
+ * playerId 省略时**只发 userId（与可选的 index）**：服务器由后端从绑定记录里取（绑定里记着服）。
  */
 function playerTargetBody(config: Config, target: PlayerTarget, inferServer: boolean): Record<string, unknown> {
   const body: Record<string, unknown> = { compress: config.compress }
@@ -62,14 +65,17 @@ function playerTargetBody(config: Config, target: PlayerTarget, inferServer: boo
     if (server) body.displayedServerList = [server]
   } else if (target.userId) {
     body.userId = target.userId
+    if (target.index !== undefined) body.index = target.index
   }
 
   return body
 }
 
 /**
- * 查玩家：玩家档案图（最爱卡面大图 + 国旗服名 + 名称/等级/应援数/经验），
+ * 查玩家 / 玩家状态：玩家档案图（最爱卡面大图 + 国旗服名 + 名称/等级/应援数/经验），
  * 有网页账号包时**再附一张账号包图**（完成状态 / 乐队道具 / 各乐队理论最高综合力队伍）。
+ *
+ * 不给 playerId 时按 userId 取绑定：带 index = 列表里第 N 条，不带 = 默认账号。
  */
 export async function searchPlayer(
   ctx: Context,
@@ -84,7 +90,8 @@ export async function searchPlayer(
 /**
  * 发名片：玩家在游戏里自己设计的那套名片（当前使用的，1~3 页）的**原图**。
  *
- * 不给页码时后端按页依次发全部原图；给了 page 就只发那一页。
+ * **一次一张**：page 由调用方定（发名片 不写页码时给 1），后端只出该页；
+ * 页数超了后端会回「该账号有 N 张名片（页码 1~N）」，插件不自己编页数。
  */
 export async function playerCard(
   ctx: Context,
@@ -98,7 +105,8 @@ export async function playerCard(
 }
 
 /**
- * B25 计分榜：账号最强 25 张谱面（封面/曲名/难度/等级/计入值/分数/总计值）。
+ * B25 计分榜：账号最强 25 张谱面 —— **B25 Rating**（25 首计入值的平均，参考站同口径）
+ * + 游戏自己的 HIGH SCORE RATING（对照）+ 每行 封面/曲名/难度/等级/计入值/分数（导入记录里的最高分）。
  * 数据来自**网页账号包**，需要该账号包的歌曲公开。
  */
 export async function b25(

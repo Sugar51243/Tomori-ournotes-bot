@@ -9,6 +9,7 @@ import { cjkFontFamily } from '../../component/fonts';
 import { fillTextCentered, cleanText, formatAgo } from '../../component/draw';
 import type { MasterBundle } from '../../../deck/types';
 import type { BandDeck } from '../../../deck/bandDecks';
+import { LEADER_SLOT_INDEX } from '../../../deck/deck';
 import type { SongStatusSummary } from '../../../webPlatform/client';
 
 /**
@@ -166,11 +167,17 @@ async function drawBandDecks(ctx: SKRSContext2D, view: PackageView, y: number): 
         ctx.fillText(bandName(view.bundle, deck.bandId), MARGIN + 30, top + 13, 150);
 
         let cx = MARGIN + 190;
-        for (const m of deck.members) {
+        for (const [slot, m] of deck.members.entries()) {
             const img = await loadThumb(view.server, m.cardId);
             ctx.fillStyle = '#222';
             ctx.fillRect(cx, top, CARD_W, CARD_H);
             if (img) ctx.drawImage(img, cx, top, CARD_W, CARD_H);
+            // 队长固定在 3 号位（编队约束，见 deck.ts 的 LEADER_SLOT_INDEX）：金框标出来
+            if (slot === LEADER_SLOT_INDEX) {
+                ctx.strokeStyle = '#ffd76e';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(cx + 1, top + 1, CARD_W - 2, CARD_H - 2);
+            }
             cx += CARD_W + 4;
         }
         ctx.textAlign = 'right';
@@ -238,7 +245,7 @@ export async function drawPlayerPackage(view: PackageView, compress: boolean): P
     const upstreamNote = view.upstream === 'ok' ? '' :
         view.upstream === 'missing' ? '上游游戏档案查不到（本图仅为网页账号包数据） · ' : '上游游戏档案暂不可用 · ';
     ctx.fillText(
-        `理论最高队伍 = 该乐队成员 + 账号最强留影 + 该乐队道具（不含歌曲相关加成；技能按基础 +100%，与网页组卡器同算法）`,
+        `理论最高队伍 = 该乐队成员 + 账号最强留影 + 该乐队道具（不含歌曲相关加成；技能按基础 +100%，与网页组卡器同算法；金框 = 队长，固定 3 号位）`,
         MARGIN, y + 10, WIDTH - MARGIN * 2);
     ctx.fillText(
         `数据来源：网页账号包（玩家自行导入的快照，非实时）· ${upstreamNote}${snapshot}展示范围遵循网页公开开关`,

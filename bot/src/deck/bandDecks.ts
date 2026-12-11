@@ -1,4 +1,4 @@
-import { deckPower, hasDuplicateCharacter, memberPower, supportRates } from './deck';
+import { arrangeBest, dedupeSupports, deckPower, hasDuplicateCharacter, memberPower, supportRates } from './deck';
 import type { DeckPower, OwnedMember, OwnedSupport } from './deck';
 import type { GameAccountCardsData, GameAccountItemsData, MasterBundle } from './types';
 
@@ -48,7 +48,8 @@ function* combos(n: number, k: number): Generator<number[]> {
 export function toOwnedCards(cards: GameAccountCardsData): { members: OwnedMember[]; supports: OwnedSupport[]; characterRanks: Map<number, number> } {
     return {
         members: (cards.members ?? []).map(([cardId, level, training, awakening]) => ({ cardId, level, training, awakening })),
-        supports: (cards.supports ?? []).map(([cardId, level, limitBreak]) => ({ cardId, level, limitBreak })),
+        // 留影去重（「支援卡不重复」的兜底，见 deck.ts 的 dedupeSupports）
+        supports: dedupeSupports((cards.supports ?? []).map(([cardId, level, limitBreak]) => ({ cardId, level, limitBreak }))),
         characterRanks: new Map((cards.characters ?? []) as Array<[number, number]>)
     };
 }
@@ -57,14 +58,14 @@ export function toBandItemLevels(items: GameAccountItemsData): Map<number, numbe
     return new Map((items.bandItems ?? []) as Array<[number, number]>);
 }
 
-/** 留影候选组合：按支援率(三项合计)排序取池 → 前 8 组 + 纯 top5 */
-function supportCombos(supports: OwnedSupport[], bundle: MasterBundle): OwnedSupport[][] {
+/** 留影候选组合：按支援率(三项合计)排序取池 → 前 8 组 + 纯 top5；池一并返回（排列优化拿它做替换候选） */
+function supportCombos(supports: OwnedSupport[], bundle: MasterBundle): { combos: OwnedSupport[][]; pool: OwnedSupport[] } {
     const ranked = supports
         .map(s => ({ s, v: supportRates(bundle, s).reduce((a, b) => a + b, 0) }))
         .sort((a, b) => b.v - a.v)
         .slice(0, SUPPORT_POOL)
         .map(x => x.s);
-    if (ranked.length <= 5) return [ranked];
+    if (ranked.length <= 5) return { combos: [ranked], pool: ranked };
 
     const out: OwnedSupport[][] = [];
     for (const pick of combos(ranked.length, 5)) {
@@ -73,7 +74,7 @@ function supportCombos(supports: OwnedSupport[], bundle: MasterBundle): OwnedSup
     }
     const top5 = ranked.slice(0, 5);
     if (!out.some(c => c.every((s, i) => s.cardId === top5[i]?.cardId))) out.push(top5);
-    return out;
+    return { combos: out, pool: ranked };
 }
 
 /**
@@ -105,7 +106,7 @@ export function bestDecksPerBand(
         byBand.set(bandId, list);
     }
 
-    const sCombos = supportCombos(supports, bundle);
+    const { combos: sCombos, pool: supportPool } = supportCombos(supports, bundle);
     const bands = [...byBand.entries()].sort((a, b) => a[0] - b[0]).slice(0, maxBands);
     const out: BandDeck[] = [];
 
@@ -135,17 +136,24 @@ export function bestDecksPerBand(
         }
         scored.sort((a, b) => b.power.total - a.power.total);
 
-        // 精修: 前 8 个成员组合 × 全部留影候选 × 5 个队长槽位
+        // 精修：前 8 个成员组合 × 全部留影候选，各做一次**排列优化**（成员↔留影配对 + 队长；
+        // 见 deck.ts 的 arrangeBest）—— 旧写法只轮换队长、留影顺序不动，会漏掉「换个配对才赢」的摆法
+        // （同一组卡不同摆法综合力能差 6% 上下，与网页组卡器 2026-10-11 的修复同款问题）。
+        const powerOf = (ms: OwnedMember[], ss: OwnedSupport[]): number => deckPower(bundle, { ...base, members: ms, supports: ss }).total;
         let best = scored[0];
         for (const cand of scored.slice(0, REFINE_COMBOS)) {
             for (const sup of sCombos) {
-                for (let leader = 0; leader < 5; leader++) {
-                    const order = [...cand.members];
-                    const [moved] = order.splice(leader, 1);
-                    order.unshift(moved);
-                    const power = deckPower(bundle, { ...base, members: order, supports: sup });
-                    if (power.total > best.power.total) best = { members: order, supports: sup, power };
+                const arranged = arrangeBest(bundle, cand.members, sup, powerOf);
+                if (arranged.power > best.power.total) {
+                    best = { members: arranged.members, supports: arranged.supports, power: deckPower(bundle, { ...base, members: arranged.members, supports: arranged.supports }) };
                 }
+            }
+        }
+        // 最后对胜者再放开**留影池替换**（组合枚举也只试了 9 组，池里可能有更好的搭配）
+        {
+            const tuned = arrangeBest(bundle, best.members, best.supports, powerOf, supportPool);
+            if (tuned.power > best.power.total) {
+                best = { members: tuned.members, supports: tuned.supports, power: deckPower(bundle, { ...base, members: tuned.members, supports: tuned.supports }) };
             }
         }
         out.push({ bandId, bandNameIdx, power: best.power, members: best.members, supports: best.supports });

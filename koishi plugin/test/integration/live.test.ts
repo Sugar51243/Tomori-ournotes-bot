@@ -19,7 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Context } from 'koishi'
 // 命名导出：@koishijs/plugin-http 的 ESM 产物用 `export *`，不转发 default
 import { HTTP } from '@koishijs/plugin-http'
-import { createLiveApp, isBackendCompatible, isBackendUp, type TestApp } from '../helpers'
+import { createLiveApp, isBackendCompatible, isBackendUp, webPlatformConnected, type TestApp } from '../helpers'
 
 const BACKEND = process.env.TOMORI_TEST_BACKEND ?? 'http://127.0.0.1:3002'
 
@@ -29,6 +29,11 @@ const SONG_NAME = '诗超绊'
 
 const backendUp = await isBackendUp(BACKEND)
 const backendCompatible = backendUp && await isBackendCompatible(BACKEND)
+/**
+ * 后端有没有接网页平台。没接时插件会把账号包那几条指令降级成占位桩（见 src/features/webStatus.ts），
+ * 相关用例就没有意义了 —— 跳过，别报红。旧后端不上报这个字段，按「已接入」处理。
+ */
+const webConnected = backendCompatible ? await webPlatformConnected(BACKEND) : false
 
 if (!backendUp) {
   console.warn(`[integration] ${BACKEND} 不可达，跳过集成测试。设 TOMORI_TEST_BACKEND 可指向别处。`)
@@ -37,6 +42,11 @@ if (!backendUp) {
     `[integration] ${BACKEND} 上的服务不是这一版契约的后端（/health 没有返回四区域列表），跳过集成测试。\n` +
     '            这一版插件对应 Tomori-ournotes-bot 的多服版本；请改指正确的实例：\n' +
     '            TOMORI_TEST_BACKEND=http://127.0.0.1:3102 npm test',
+  )
+} else if (!webConnected) {
+  console.warn(
+    `[integration] ${BACKEND} 没有接入网页平台，跳过账号包相关（查玩家/玩家状态/发名片/b25/组卡/绑定管理）的用例。\n` +
+    '            在后端 .env 配好 WEB_PLATFORM_BASE / WEB_PLATFORM_TOKEN 并重启后这些用例会回来。',
   )
 }
 
@@ -51,14 +61,6 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
   })
   afterAll(async () => {
     await live?.dispose()
-  })
-
-  it('后端状态能读到四服的版本信息', async () => {
-    const text = (await live.app.mock.client('10000').receive('后端状态')).join('')
-    expect(text).toContain('Tomori 后端正常')
-    expect(text).toContain('缺省区域: tw')
-    expect(text).toMatch(/港澳台服: .+/)
-    expect(text).toMatch(/已运行: /)
   })
 
   it('查曲：默认四服，真实出图（是后端给的图，不是我们编的）', async () => {
@@ -86,18 +88,10 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect(replies.join('')).toMatch(IMAGE)
   })
 
-  it('谱面数据：真实 meta 被摘要成文字', async () => {
-    const text = (await live.app.mock.client('10000').receive(`谱面数据 ${SONG_ID} ex`)).join('')
-    expect(text).toContain(SONG_NAME)
-    expect(text).toContain('expert')
-    expect(text).toMatch(/BPM: \d/)
-    expect(text).toMatch(/轨道: 24/)
-  })
-
-  it('曲效率能出图（旧名 曲表 也还能用）', async () => {
+  it('曲表 效率能出图', async () => {
     const client = live.app.mock.client('10000')
-    expect((await client.receive('曲效率')).join('')).toMatch(IMAGE)
-    expect((await client.receive('曲表')).join('')).toMatch(IMAGE)
+    expect((await client.receive('曲表 效率')).join('')).toMatch(IMAGE)
+    expect((await client.receive('曲表 效率 jp')).join('')).toMatch(IMAGE)
   })
 
   it('查角色能出图', async () => {
@@ -112,16 +106,16 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect((await client.receive('查乐团 1')).join('')).toMatch(new RegExp(`${IMAGE.source}|错误`))
   })
 
-  it('活动歌榜：不传活动 ID 时取当前活动', async () => {
-    const text = (await live.app.mock.client('10000').receive('活动歌榜 tw')).join('')
+  it('歌榜：不传活动 ID 时取当前活动', async () => {
+    const text = (await live.app.mock.client('10000').receive('歌榜 tw')).join('')
     // 没有开放活动/上游取不到时后端有自己的域内文案，两种都算通过
     expect(text).toMatch(new RegExp(`${IMAGE.source}|错误`))
     expect(text).not.toContain('undefined')
   })
 
-  it('活动歌榜：名次参数被后端接受（不是 400）', async () => {
+  it('歌榜：名次参数被后端接受（不是 400）', async () => {
     // 这里验的是「rank 字段真被后端认」，具体画第几名由后端决定、不归插件断言
-    const text = (await live.app.mock.client('10000').receive('活动歌榜 100 tw')).join('')
+    const text = (await live.app.mock.client('10000').receive('歌榜 100 tw')).join('')
     expect(text).toMatch(new RegExp(`${IMAGE.source}|错误`))
     expect(text).not.toContain('参数错误')
     expect(text).not.toContain('undefined')
@@ -138,32 +132,32 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect(all).toMatch(new RegExp(`${IMAGE.source}|错误`))
   })
 
-  it('活动推荐能出图或给出可读文案', async () => {
-    const text = (await live.app.mock.client('10000').receive('活动推荐 tw')).join('')
+  it('曲表 默认出活动推荐（不写活动时取当前活动）', async () => {
+    const text = (await live.app.mock.client('10000').receive('曲表 tw')).join('')
     expect(text).toMatch(new RegExp(`${IMAGE.source}|错误`))
     expect(text).not.toContain('undefined')
   })
 
-  it('查排行：真实的动态数据接口', async () => {
-    const text = (await live.app.mock.client('10000').receive(`查排行 ${SONG_ID} tw`)).join('')
+  it('歌榜 单曲：真实的动态数据接口', async () => {
+    const text = (await live.app.mock.client('10000').receive(`歌榜 单曲 ${SONG_ID} tw`)).join('')
     // 该曲可能还没有人打过，两种结果都算通过 —— 关键是插件把后端的答复转达清楚了
     expect(text).toMatch(new RegExp(`${IMAGE.source}|排行|暂无|错误`))
   })
 
-  it('查排行：歌名也能查（文本只在该服索引里搜，新契约才支持）', async () => {
-    const text = (await live.app.mock.client('10000').receive(`查排行 ${SONG_NAME} tw`)).join('')
+  it('歌榜 单曲：歌名也能查（文本只在该服索引里搜，新契约才支持）', async () => {
+    const text = (await live.app.mock.client('10000').receive(`歌榜 单曲 ${SONG_NAME} tw`)).join('')
     expect(text).toMatch(new RegExp(`${IMAGE.source}|排行|暂无|没有搜索到|错误`))
     expect(text).not.toContain('参数错误')
   })
 
-  it('活动三件套：活动名也能写（活动歌榜 / 活动推荐）', async () => {
+  it('活动名也能写（歌榜 / 曲表）', async () => {
     const client = live.app.mock.client('10000')
 
-    const ranking = (await client.receive('活动歌榜 夏日祭 tw')).join('')
+    const ranking = (await client.receive('歌榜 夏日祭 tw')).join('')
     expect(ranking).toMatch(new RegExp(`${IMAGE.source}|错误|没有搜索到`))
     expect(ranking).not.toContain('参数错误')
 
-    const recommend = (await client.receive('活动推荐 夏日祭 tw')).join('')
+    const recommend = (await client.receive('曲表 夏日祭 tw')).join('')
     expect(recommend).toMatch(new RegExp(`${IMAGE.source}|错误|没有搜索到`))
     expect(recommend).not.toContain('参数错误')
   })
@@ -180,10 +174,16 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect(byName).not.toContain('参数错误')
   })
 
-  it('查玩家：不传服务器时由后端按 ID 首位推断', async () => {
+  it.skipIf(!webConnected)('查玩家：不传服务器时由后端按 ID 首位推断', async () => {
     // 默认数据源只能查到 StarMoe 已验证公开的账号，查不到是正常的域内文案
     const text = (await live.app.mock.client('10000').receive('查玩家 2000000000')).join('')
     expect(text).toMatch(new RegExp(`${IMAGE.source}|未公开|不存在|错误`))
+  })
+
+  it.skipIf(!webConnected)('玩家状态：不写顺位取默认绑定，答复可读（未绑定/未开库时是引导文案）', async () => {
+    const text = (await live.app.mock.client('10000').receive('玩家状态')).join('')
+    expect(text).toMatch(new RegExp(`${IMAGE.source}|账号包|未公开|不存在|错误|绑定`))
+    expect(text).not.toContain('参数错误')
   })
 
   /**
@@ -191,12 +191,12 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
    * 与交友/车站同一套宽容断言：只要求插件把后端的答复清楚地转达出来。
    * 插件的职责是「请求体被接受」——所以还要盯着不能出现 400 参数错误。
    */
-  it('发名片 / b25 / 组卡：请求体被接受，答复可读', async () => {
+  it.skipIf(!webConnected)('发名片 / b25 / 组卡：请求体被接受，答复可读', async () => {
     const client = live.app.mock.client('10000')
 
-    // 名片是原图直出；账号不存在/未公开时是域内文案
-    const card = (await client.receive('发名片 2000000000')).join('')
-    expect(card).toMatch(new RegExp(`${IMAGE.source}|未公开|不存在|错误`))
+    // 名片是原图直出；未绑定 / 账号不存在 / 未公开时都是域内文案
+    const card = (await client.receive('发名片')).join('')
+    expect(card).toMatch(new RegExp(`${IMAGE.source}|未公开|不存在|绑定|错误`))
     expect(card).not.toContain('参数错误')
 
     const b25 = (await client.receive('b25 2000000000')).join('')
@@ -208,10 +208,10 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect(deck).not.toContain('参数错误')
   })
 
-  it('绑定管理：把后端的答复转达清楚（启用数据库则给出绑定列表/引导）', async () => {
+  it.skipIf(!webConnected)('绑定管理：把后端的答复转达清楚（启用数据库则给出绑定列表/引导）', async () => {
     const client = live.app.mock.client('10000')
 
-    const list = (await client.receive('玩家绑定')).join('')
+    const list = (await client.receive('绑定列表')).join('')
     expect(list).toMatch(/已绑定的游戏账号|还没有绑定|错误/)
 
     // 绑定码格式合法但不存在 —— 后端（或网页平台）会回一句可读的失败文案
@@ -219,10 +219,10 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect(bind).toMatch(/绑定|错误|失败/)
   })
 
-  it('公告列表能出图，公告详情查不存在的 ID 会把域内文案透出来', async () => {
+  it('公告 all 能出图，公告详情查不存在的 ID 会把域内文案透出来', async () => {
     const client = live.app.mock.client('10000')
 
-    const list = (await client.receive('公告列表 tw')).join('')
+    const list = (await client.receive('公告 all tw')).join('')
     expect(list).toMatch(new RegExp(`${IMAGE.source}|暂无公告`))
 
     const missing = (await client.receive('公告 999999')).join('')
@@ -267,7 +267,7 @@ describe.skipIf(!backendCompatible)('集成：真实 Tomori 后端', () => {
     expect(roomList).toMatch(/<img src="data:image\/|错误|车站列表为空/)
 
     const upload = (await client.receive('上传车牌 123456 集成测试')).join('')
-    expect(upload).toMatch(/<img src="data:image\/|已|错误/)
+    expect(upload).toMatch(/<img src="data:image\/|成功|已|错误/)
 
     const friendUpload = (await client.receive('交友登记 1234567890 jp')).join('')
     expect(friendUpload).toMatch(/<img src="data:image\/|已|错误/)

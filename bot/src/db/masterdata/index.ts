@@ -9,7 +9,8 @@ import {
     EventEffectRow, EventPickupCardRow, ChallengeMusicRow,
     LiveEventPointRow, LiveEventRewardRow, LiveScoreRankRow,
     EventAchievementRewardRow, RewardRow, ChallengeLiveEventPointRow,
-    ChallengeLiveEventRewardRow
+    ChallengeLiveEventRewardRow,
+    TryMusicRow, TryMissionRow, TryLevelRewardRow, TryMusicTotalScoreRewardRow, MissionRewardRow
 } from '../../features/types/MasterData';
 import { logger } from '../../logger';
 
@@ -223,13 +224,59 @@ export class MasterDataStore {
     }
 
     async eventPickupCardsByEvent(eventId: number): Promise<EventPickupCardRow[]> {
-        const rows = await clientFor(this.server).getTable<EventPickupCardRow>('MasterEventPickupCard').catch(() => []);
+        // ⚠ 上游表名是 MasterEvent**PickUp**Card（大写 U，bdon/yatta 都按大小写敏感托管）——
+        // 曾写成 MasterEventPickupCard，一路 404 + 陈旧缓存回退（日志里那行 cachedFetch 报错就是它）。
+        const rows = await clientFor(this.server).getTable<EventPickupCardRow>('MasterEventPickUpCard').catch(() => []);
         return rows.filter(r => Number(r.eventId) === eventId);
     }
 
     async challengeMusicByEvent(eventId: number): Promise<ChallengeMusicRow[]> {
         const rows = await clientFor(this.server).getTable<ChallengeMusicRow>('MasterChallengeMusic').catch(() => []);
         return rows.filter(r => Number(r.eventId) === eventId);
+    }
+
+    // ---- 试炼活动(2026-12 新增): 试炼曲 / 试炼任务 / 层奖励 / 总分奖励 ----
+
+    /** 试炼曲(MasterTryMusic); 非试炼活动返回空表 */
+    async trialMusicByEvent(eventId: number): Promise<TryMusicRow[]> {
+        const rows = await clientFor(this.server).getTable<TryMusicRow>('MasterTryMusic').catch(() => []);
+        return rows
+            .filter(r => Number(r.eventId) === eventId)
+            .sort((a, b) => Number(a.id) - Number(b.id));
+    }
+
+    /** 试炼任务(MasterTryMission): 按层、层内序号升序 */
+    async trialMissionsByEvent(eventId: number): Promise<TryMissionRow[]> {
+        const rows = await clientFor(this.server).getTable<TryMissionRow>('MasterTryMission').catch(() => []);
+        return rows
+            .filter(r => Number(r.eventId) === eventId)
+            .sort((a, b) => Number(a.level) - Number(b.level) || Number(a.tryType) - Number(b.tryType));
+    }
+
+    /** 试炼层通关奖励(MasterTryLevelReward) */
+    async trialLevelRewardsByEvent(eventId: number): Promise<TryLevelRewardRow[]> {
+        const rows = await clientFor(this.server).getTable<TryLevelRewardRow>('MasterTryLevelReward').catch(() => []);
+        return rows
+            .filter(r => Number(r.eventId) === eventId)
+            .sort((a, b) => Number(a.level) - Number(b.level));
+    }
+
+    /** 试炼曲总分奖励(MasterTryMusicTotalScoreReward) */
+    async trialMusicScoreRewardsByEvent(eventId: number): Promise<TryMusicTotalScoreRewardRow[]> {
+        const rows = await clientFor(this.server)
+            .getTable<TryMusicTotalScoreRewardRow>('MasterTryMusicTotalScoreReward')
+            .catch(() => []);
+        return rows
+            .filter(r => Number(r.eventId) === eventId)
+            .sort((a, b) => Number(a.totalScore) - Number(b.totalScore));
+    }
+
+    /** 任务奖励(MasterMissionReward): 按 id 批量取 */
+    async missionRewardsByIds(ids: number[]): Promise<Map<number, MissionRewardRow>> {
+        if (!ids.length) return new Map();
+        const rows = await clientFor(this.server).getTable<MissionRewardRow>('MasterMissionReward').catch(() => []);
+        const want = new Set(ids);
+        return new Map(rows.filter(r => want.has(r.id)).map(r => [r.id, r]));
     }
 
     async liveEventPointsByGroup(group: number): Promise<LiveEventPointRow[]> {
@@ -300,14 +347,16 @@ export class MasterDataStore {
         // 表缺失一律退化为空表(与 eventEffectsByEvent 同款容错)
         const optional = <T>(name: string): Promise<T[]> => client.getTable<T>(name).catch(() => []);
 
-        const [gachas, lots, prizes, events, effects, pickUps, challengeMusic] = await Promise.all([
+        const [gachas, lots, prizes, events, effects, pickUps, challengeMusic, trialMusic] = await Promise.all([
             this.gachaList().catch(() => [] as GachaRow[]),
             this.gachaLotList().catch(() => [] as GachaLotRow[]),
             this.gachaPrizeList().catch(() => [] as GachaPrizeRow[]),
             this.eventList().catch(() => [] as EventRow[]),
             optional<EventEffectRow>('MasterEventEffect'),
             optional<EventPickupCardRow>('MasterEventPickUpCard'),
-            optional<ChallengeMusicRow>('MasterChallengeMusic')
+            optional<ChallengeMusicRow>('MasterChallengeMusic'),
+            // 试炼活动的曲目不在 MasterChallengeMusic 里；漏了它，按试炼曲反查活动会查不到
+            optional<TryMusicRow>('MasterTryMusic')
         ]);
 
         const index: RelatedIndex = {
@@ -407,6 +456,12 @@ export class MasterDataStore {
         }
         // 挑战演出曲(一个活动可有多首)
         for (const row of challengeMusic) {
+            const eventId = Number(row.eventId);
+            const musicId = Number(row.liveMusicId);
+            if (eventId && musicId) add(index.eventIdsByMusic, musicId, eventId);
+        }
+        // 试炼曲(试炼活动没有挑战曲): 同样计入「歌曲 → 活动」的反查
+        for (const row of trialMusic) {
             const eventId = Number(row.eventId);
             const musicId = Number(row.liveMusicId);
             if (eventId && musicId) add(index.eventIdsByMusic, musicId, eventId);

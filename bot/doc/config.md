@@ -7,7 +7,7 @@
 
 | 变量名 | 数据种类 | 默认值 | 用途 |
 | --- | --- | --- | --- |
-| `PORT` | int | `3000` | HTTP 监听端口 |
+| `PORT` | int | `3002` | HTTP 监听端口 |
 | `LOCATION` | string | `127.0.0.1` | HTTP 监听地址。默认仅本机可访问；设 `0.0.0.0` 对外公开（本服务无鉴权，暴露前请自行加防护） |
 | `LOG_LEVEL` | string（debug/info/warn/error） | `info` | 日志最低等级 |
 
@@ -37,12 +37,16 @@
 内置档案：
 
 - `bdon.moe`（规范化布局，承担全部角色）：版本清单 `https://metadata.bdon.moe`、图片素材 `https://assets.bdon.moe`、游戏数据 `https://api.bdon.moe`、站点 `https://bdon.moe`、谱面效率数据 `https://storage.bdon.moe/moenotes/music-data/music-data.json`
-- `bdon.yatta.moe`（Project Yume 自制数据库，**只承担 master 表与图片**）：`Resources/en/Master/{表}.json`（34/35 张表，行/键与 bdon 一致；`MasterEventPickupCard` 缺失，404 后回退）；图片按「去掉重复末段」规则换算（`…/x/x.webp → …/x.webp`，仅限已验证种类）；只有一份 `en` 数据集（四个区域都映射到它）；无 `current_version.json`，版本由站点页面标记合成（退化时用页面哈希）。公告/排行/玩家/谱面/效率数据没有对应，这些角色继续由 bdon 承担
+- `bdon.yatta.moe`（Project Yume 自制数据库，**只承担 master 表与图片**）：`Resources/en/Master/{表}.json`（35/35 张表，行/键与 bdon 一致；**表名大小写敏感** —— 曾把 `MasterEventPickUpCard` 写成 `…Pickup…` 导致一路 404，2026-10-11 修正）；图片按「去掉重复末段」规则换算（`…/x/x.webp → …/x.webp`，仅限已验证种类）；只有一份 `en` 数据集（四个区域都映射到它）；无 `current_version.json`，版本由站点页面标记合成（退化时用页面哈希）。公告/排行/玩家/谱面/效率数据没有对应，这些角色继续由 bdon 承担
 - `haneoka.org`（BanG Dream! Our Notes 数据库，`https://haneoka.org`，**承担 gameApi / site / musicData**）：
+  公开文档 <https://docs.haneoka.org/zh-cn/>，OpenAPI `GET /api/v1/openapi.json`；全部匿名只读。
   - **活动与曲榜排行**（`/api/v1/game/records/{tw|jp|kr|en}/…`）与 bdon rankd 是**同一份数据**（前 100 名逐条比对过），可等价替换；单活动详情没有对应端点——用 `/events/current` 校验活动 id，匹配不上就回退下一个源
+  - 新版记录接口还提供 `events/{id}/challenges/{cid}/latest`、`events/{id}/total/latest`、`events/{id}/latest`（积分榜）；榜单行的大数优先用 `scoreExact`，积分榜用 `point`（翻译层统一收口到 `score`）。玩家首次读取可能返回 503 `pending`（带 `retryAfter`）
   - **玩家查询**能查任意日服玩家（比站点公开接口宽：bdon 站点只收录在站内绑定并公开的账号）
   - **乐曲分析**（`/api/v1/servers/intl/song-meta`）是**降级**数据：站点直接给效率/出分/物量等结果，没有 bdon music-data.json 的种子模型（技能权重、评级门槛）。只在 bdon 效率数据不可用时顶上——歌曲meta 照常出榜并在图上注明模型差异；**活动推荐曲与网页组卡器拒绝降级数据**（缺权重/门槛算不了）
   - **剧透（超前内容）**：上游作者声明不可接入超前内容。本档案只访问**发行数据集**（catalog 固定 `intl`，game records 只用 tw/jp/kr/en），从不请求 `-cbt` / `-test` 数据集（站点关闭剧透模式时同样不展示它们）
+
+上游端的统一接入规范（分层、端点映射、新增源/端点的步骤）见 [upstream.md](upstream.md)。
 
 ## 账号查询网关（可选）
 
@@ -61,6 +65,7 @@ bot 与**私有部署的网页平台**以 HTTP API 交接，bot 不直连网页�
 | --- | --- | --- | --- |
 | `WEB_PLATFORM_BASE` | string（URL） | `http://127.0.0.1:3003` | 网页平台地址；账号包查询与绑定码兑换走它的 `/api/bot/*`（`X-Bot-Token` 鉴权）。端口按网页平台部署时实际的监听端口来 |
 | `WEB_PLATFORM_TOKEN` | string | 空 | 与网页 `WEB_BOT_TOKEN` **填同一个值**的共享令牌；留空 = 账号包相关功能整体未对接 |
+| `WEB_SITE_URL` | string（URL） | 空 | 网页平台**对外的公开网址**（给用户看的那个站点，不是上面的 API 地址）。聊天里网页相关的报错/引导会带上它；留空 = 文案只说「网页」不带网址。只影响文案展示，与功能是否接通无关 |
 
 **隐私口径**：网页返回给 bot 的账号包数据一律遵循它自己的**公开开关**（卡片 / 道具 / 歌曲各自是否公开）——
 隐藏的类别对任何人都不下发，**绑定本人也一样**。绑定的作用只有两个：免输玩家 ID（默认账号）+
@@ -119,7 +124,6 @@ bot 与**私有部署的网页平台**以 HTTP API 交接，bot 不直连网页�
 | `STAMPS_PER_PAGE` | int | `30` | 贴纸列表每张图放多少张 |
 | `FRIENDS_PER_PAGE` | int | `30` | 交友列表每张图放多少人 |
 | `NOTE_SPEED_DEFAULT` | float | `7.5` | 谱面预览默认流速（范围固定 1.00~12.00） |
-| `RENDER_CACHE_MB` | int（MB） | `128` | 渲染结果缓存上限（该缓存中间件当前停用） |
 | `IMAGE_CACHE_MB` | int（MB） | `64` | 已解码图片的缓存上限 |
 
 ## 上游请求控制

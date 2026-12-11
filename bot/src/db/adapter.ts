@@ -6,9 +6,8 @@
  *           读表时的「行 -> 领域对象」格式转换在各自模块内完成, 原始行不对外泄漏。
  * 社区数据: 车站/交友/绑定统一走「数据库 API」(database/ 项目)并在此收口, 路由不再接触存储。
  */
-import { config } from '../config';
 import { diskCache } from './cache';
-import { callDbApiSoft, dbApiConfigured } from './apiClient';
+import { callDbApiSoft } from './apiClient';
 import type { FriendDoc } from '../features/types/Friend';
 import type { StationDoc } from '../features/types/Station';
 import type { FriendServer } from '../features/types/Server';
@@ -23,16 +22,6 @@ export function readCache(key: string): Promise<{ data: Buffer; mtimeMs: number;
 /** 写磁盘缓存条目(opts.etag 会存进伴生文件) */
 export function writeCache(key: string, data: Buffer, opts?: { etag?: string }): Promise<void> {
     return diskCache.write(key, data, opts);
-}
-
-/** 触碰缓存条目: 只刷新修改时间(ETag 304 时续期用), 不写内容 */
-export function touchCache(key: string): Promise<void> {
-    return diskCache.touch(key);
-}
-
-/** 缓存条目是否在 TTL 内仍新鲜 */
-export function isCacheFresh(cached: { mtimeMs: number } | undefined, ttlS: number): boolean {
-    return diskCache.isFresh(cached, ttlS);
 }
 
 /** 单飞合并: 同一键的并发取数只跑一次, 其余共享结果 */
@@ -60,11 +49,6 @@ export * from './stamps';
 export * from './serverInfo';
 
 // ---- 社区数据(经数据库 API) ----
-
-/** 社区功能是否配置就绪(ENABLE_DB 开关 + 数据库 API 地址); 未就绪时相关命令报"服务器未启用数据库" */
-export function dbConfigured(): boolean {
-    return config.enableDb && dbApiConfigured();
-}
 
 /**
  * 连接层的"没配/连不上"折叠成 undefined(与旧的 `.catch(() => undefined)` → db_disabled 一致);
@@ -101,7 +85,14 @@ export async function submitStationRoom(fields: StationRoomFields): Promise<'ok'
 
 /** 未过期房间文档: 按归一秒值倒序; 连不上返回 undefined */
 export async function listStationDocs(): Promise<StationDoc[] | undefined> {
-    return callDbApiSoft<StationDoc[]>('stations', 'listActive');
+    const docs = await callDbApiSoft<StationDoc[]>('stations', 'listActive');
+    // 数据库 API 走 JSON, Date 到这边是 ISO 字符串 —— 必须还原成 Date,
+    // 否则出图侧 expireAt.getTime() 会炸(车来 500, 见 render/view/station/stationList.ts)
+    return docs?.map(d => ({
+        ...d,
+        createdAt: new Date(d.createdAt),
+        expireAt: new Date(d.expireAt),
+    }));
 }
 
 export interface FriendFields {
