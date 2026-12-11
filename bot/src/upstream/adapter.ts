@@ -16,6 +16,12 @@ import {
 
 export type { CachedFetchOptions, FetchedBuffer };
 export { HttpStatusError, UpstreamCrashedError };
+/** 规范化上游端点（客户端与测试都从这里取；见 doc/upstream.md） */
+export {
+    rankdBase, announcementsUrl, announcementUrl,
+    eventCurrentUrl, eventDetailUrl, eventChallengeRankingUrl, eventChallengeLatestUrl,
+    eventTotalLatestUrl, eventPointBoardUrl, musicRankingUrl, playerSiteUrl
+} from './endpoints';
 
 /** 走磁盘缓存的上游取数(原始字节); 按数据源链回退, 全部失败时按 4xx 原样/上游崩溃抛出 */
 export const fetchCached = chainFetchBuffer;

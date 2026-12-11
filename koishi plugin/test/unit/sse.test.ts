@@ -5,7 +5,7 @@
  * （只把超长的 base64 换成占位串）。
  */
 import { describe, expect, it } from 'vitest'
-import { announcementHeader, createSseParser, decodeAnnouncementEvent } from '../../src/stream/sse'
+import { createSseParser, decodeAnnouncementEvent } from '../../src/stream/sse'
 
 /** 把一串文本切成固定长度的块喂进去，模拟网络分片 */
 function feed(chunks: string[]): ReturnType<ReturnType<typeof createSseParser>['push']> {
@@ -108,9 +108,11 @@ describe('decodeAnnouncementEvent', () => {
     expect(decodeAnnouncementEvent('null')).toBeUndefined()
   })
 
-  it('服务器认不出来、或既没标题也没内容时跳过', () => {
+  it('服务器认不出来、或没有可发送的图片时跳过', () => {
     expect(decodeAnnouncementEvent(JSON.stringify({ ...payload, server: '火星' }))).toBeUndefined()
     expect(decodeAnnouncementEvent(JSON.stringify({ ...payload, title: '', images: [] }))).toBeUndefined()
+    // 推送只发图片：只有标题、没有图片也不推
+    expect(decodeAnnouncementEvent(JSON.stringify({ ...payload, images: [] }))).toBeUndefined()
   })
 
   it('images 里的畸形项被跳过，不牵连整条载荷', () => {
@@ -119,18 +121,5 @@ describe('decodeAnnouncementEvent', () => {
       images: [null, 42, { type: 'base64' }, { type: 'base64', string: 'QUJD' }, { type: '未知', string: 'x' }],
     }))
     expect(decoded?.images).toEqual([{ type: 'base64', string: 'QUJD' }])
-  })
-})
-
-describe('announcementHeader', () => {
-  it('新增与更新用不同的动词', () => {
-    const base = { server: 'tw', id: '4', images: [] } as const
-    expect(announcementHeader({ ...base, kind: 'added', title: '版本更新' })).toBe('【港澳台服】公告新增：版本更新')
-    expect(announcementHeader({ ...base, kind: 'updated', title: '版本更新' })).toBe('【港澳台服】公告更新：版本更新')
-  })
-
-  it('没有标题时退回公告 ID', () => {
-    expect(announcementHeader({ server: 'jp', kind: 'added', id: '9', title: '', images: [] }))
-      .toBe('【日服】公告新增：#9')
   })
 })

@@ -20,8 +20,9 @@ import { cardTypeTextIds } from '../features/types/Card';
  *     只按本区域取文本会让日服索引只有日文别名, 中文查询在日服上搜不到
  * v9: 卡片属性补充模糊别名 —— 朴素颜色词(蓝→绀碧)、多语言色名(blue/青/빨강)与元素联想(水→蓝)
  * v10: 新增卡片稀有度维度(cardRarity): r/sr/ssr/ex 与 4星/★4 走精确匹配
+ * v11: 修正卡片名口径 —— 支援卡索引改为卡片名(descriptionTextID=SupportSubtitle_*)+角色名
  */
-const FUZZY_INDEX_VERSION = 10;
+const FUZZY_INDEX_VERSION = 11;
 
 /**
  * 卡片属性的模糊别名(与官方文本别名一起并入 cardType)。
@@ -139,7 +140,7 @@ async function buildConfig(server: Server): Promise<FuzzySearchConfig> {
         ]);
         add('characterId', c.id, aliases);
     }
-    // 成员卡(名称+角色名+稀有度标签) -> 类型键 cardId
+    // 成员卡(卡片名 subtitleTextID + 角色名 nameTextID + 稀有度标签) -> 类型键 cardId
     for (const card of cards) {
         const char = characters.find(c => c.id === card.characterID);
         const aliases = aliasVariants([
@@ -150,7 +151,7 @@ async function buildConfig(server: Server): Promise<FuzzySearchConfig> {
         aliases.push(`${card.rarity}星`, `★${card.rarity}`);
         add('cardId', card.id, aliases);
     }
-    // 支援卡(名称+关联角色的全名/短名/英文名+稀有度标签) -> 类型键 supportCardId
+    // 支援卡(卡片名 descriptionTextID + 关联角色的全名/短名/英文名+稀有度标签) -> 类型键 supportCardId
     // 注意: 成员卡与支援卡 ID 空间重叠(均从 1 起), 必须用独立类型键, 否则 match() 会跨类型误配
     const supportCards = await store.supportCardList();
     for (const sc of supportCards) {
@@ -165,7 +166,14 @@ async function buildConfig(server: Server): Promise<FuzzySearchConfig> {
                 ...await localeVariants(ch.enDisplayShortNameTextId)
             );
         }
-        const aliases = aliasVariants([...await localeVariants(sc.nameTextID), ...charAliases]);
+        const aliases = aliasVariants([
+            // descriptionTextID 存的是 SupportSubtitle_*(支援卡卡片名)
+            ...await localeVariants(sc.descriptionTextID),
+            // nameTextID 是卡片的角色名(多角色卡是合成名, 如「燈＆愛音」「MyGO!!!!!」)
+            ...await localeVariants(sc.nameTextID),
+            // 关联角色的逐个全名/短名/英文名仍保留
+            ...charAliases
+        ]);
         aliases.push(`${sc.rarity}星`, `★${sc.rarity}`);
         add('supportCardId', sc.id, aliases);
     }

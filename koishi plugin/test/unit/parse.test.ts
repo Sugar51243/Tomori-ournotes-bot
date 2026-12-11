@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_DIFFICULTY_ID, MESSAGES } from '../../src/config'
 import {
   parseArgs,
+  parseBindIndex,
   parseBindSelector,
   parseDeckArgs,
   parseEventArgs,
   parseGachaArgs,
   parseKeywordType,
+  parseCardPage,
   parsePlayerArgs,
   parseRoomInput,
   toInteger,
@@ -56,6 +58,19 @@ describe('parseArgs：难度 / 镜像 / 速度', () => {
     expect(ok('诗超绊 镜像', SONG)).toMatchObject({ text: '诗超绊', mirror: true })
     expect(ok('诗超绊 mirror', SONG)).toMatchObject({ text: '诗超绊', mirror: true })
     expect(ok('诗超绊 -M', SONG)).toMatchObject({ text: '诗超绊', mirror: true })
+  })
+
+  it('随机修饰词（查曲 -r）：-r / random / 随机，剥走后不留在查询词里', () => {
+    const RANDOM = { allow: ['random', 'server'], keepQuery: false } as const
+    expect(ok('迷星叫 -r', RANDOM)).toMatchObject({ text: '迷星叫', random: true })
+    expect(ok('迷星叫 random', RANDOM)).toMatchObject({ text: '迷星叫', random: true })
+    expect(ok('lv25 随机 jp', RANDOM)).toMatchObject({ text: 'lv25', random: true, servers: ['jp'] })
+    // 只有随机词（没写筛选词）也合法：随机任意一首
+    expect(ok('-r', RANDOM)).toMatchObject({ text: '', random: true })
+  })
+
+  it('不开启 random 的指令不误伤：-r 是普通查询词', () => {
+    expect(ok('迷星叫 -r', TEXT_ONLY)).toMatchObject({ text: '迷星叫 -r', random: false })
   })
 
   it('修饰词顺序无关', () => {
@@ -304,14 +319,14 @@ describe('parseGachaArgs', () => {
   })
 })
 
-describe('parsePlayerArgs（查玩家 / 发名片 / b25）', () => {
+describe('parsePlayerArgs（查玩家 / b25）', () => {
   it('空输入合法：省略玩家 ID = 用绑定里的默认账号', () => {
-    expect(parsePlayerArgs('')).toEqual({ ok: true, playerId: undefined, page: undefined })
-    expect(parsePlayerArgs(undefined)).toEqual({ ok: true, playerId: undefined, page: undefined })
+    expect(parsePlayerArgs('')).toEqual({ ok: true, playerId: undefined })
+    expect(parsePlayerArgs(undefined)).toEqual({ ok: true, playerId: undefined })
   })
 
   it('裸数字是玩家 ID', () => {
-    expect(parsePlayerArgs('2000000000')).toEqual({ ok: true, playerId: '2000000000', page: undefined })
+    expect(parsePlayerArgs('2000000000')).toEqual({ ok: true, playerId: '2000000000' })
   })
 
   it('多写一个数字就报错，不猜用哪个', () => {
@@ -322,26 +337,28 @@ describe('parsePlayerArgs（查玩家 / 发名片 / b25）', () => {
     expect(parsePlayerArgs('诗超绊')).toEqual({ ok: false, error: MESSAGES.invalidPlayerId })
     expect(parsePlayerArgs('2000000000 abc')).toEqual({ ok: false, error: MESSAGES.invalidPlayerId })
   })
+})
 
-  it('默认不收页码 —— 裸数字只可能是玩家 ID', () => {
-    // 发名片 2 与「页2」必须能区分开，所以不带 allowPage 时 2 就是玩家 ID
-    expect(parsePlayerArgs('2')).toEqual({ ok: true, playerId: '2', page: undefined })
+describe('parseCardPage（发名片）', () => {
+  it('不写页码 = 第 1 页', () => {
+    expect(parseCardPage(undefined)).toEqual({ ok: true, page: 1 })
+    expect(parseCardPage('  ')).toEqual({ ok: true, page: 1 })
   })
 
-  it('发名片收页码：页2 / 第2页 / p2 / page2 都认', () => {
-    const page2 = { ok: true, playerId: undefined, page: 2 }
-    expect(parsePlayerArgs('页2', { allowPage: true })).toEqual(page2)
-    expect(parsePlayerArgs('第2页', { allowPage: true })).toEqual(page2)
-    expect(parsePlayerArgs('p2', { allowPage: true })).toEqual(page2)
-    expect(parsePlayerArgs('page2', { allowPage: true })).toEqual(page2)
-    expect(parsePlayerArgs('2000000000 页3', { allowPage: true }))
-      .toEqual({ ok: true, playerId: '2000000000', page: 3 })
+  it('裸数字就是页码（不再是玩家 ID）', () => {
+    expect(parseCardPage('2')).toEqual({ ok: true, page: 2 })
+    expect(parseCardPage('3')).toEqual({ ok: true, page: 3 })
   })
 
-  it('页码只认带「页 / p」的写法，写法不完整或多写都报错', () => {
-    expect(parsePlayerArgs('页', { allowPage: true })).toEqual({ ok: false, error: MESSAGES.invalidPlayerPage })
-    expect(parsePlayerArgs('页0', { allowPage: true })).toEqual({ ok: false, error: MESSAGES.invalidPlayerPage })
-    expect(parsePlayerArgs('页1 第2页', { allowPage: true })).toEqual({ ok: false, error: MESSAGES.playerPageOnlyOne })
+  it('页数超了不在这里拦：照发数字，由后端报出该账号真实的页数', () => {
+    expect(parseCardPage('2000000000')).toEqual({ ok: true, page: 2000000000 })
+  })
+
+  it('0、旧写法（页2 / p2）、多写词都算非法', () => {
+    expect(parseCardPage('0')).toEqual({ ok: false, error: MESSAGES.invalidCardPage })
+    expect(parseCardPage('页2')).toEqual({ ok: false, error: MESSAGES.invalidCardPage })
+    expect(parseCardPage('p2')).toEqual({ ok: false, error: MESSAGES.invalidCardPage })
+    expect(parseCardPage('1 2')).toEqual({ ok: false, error: MESSAGES.invalidCardPage })
   })
 })
 
@@ -399,6 +416,31 @@ describe('parseBindSelector（默认玩家 / 解除绑定）', () => {
     expect(parseBindSelector('-1')).toBeUndefined()
     expect(parseBindSelector('abc')).toBeUndefined()
     expect(parseBindSelector('1 2')).toBeUndefined()
+  })
+})
+
+describe('parseBindIndex（玩家状态）', () => {
+  it('空输入合法：不写顺位 = 默认绑定账号', () => {
+    expect(parseBindIndex(undefined)).toEqual({ ok: true })
+    expect(parseBindIndex('  ')).toEqual({ ok: true })
+  })
+
+  it('1~3 位数字（≥1）是列表顺位', () => {
+    expect(parseBindIndex('1')).toEqual({ ok: true, index: 1 })
+    expect(parseBindIndex('2')).toEqual({ ok: true, index: 2 })
+    expect(parseBindIndex('999')).toEqual({ ok: true, index: 999 })
+  })
+
+  it('4 位以上的数字是玩家 ID 的写法 —— 指路「查玩家」而不是当顺位', () => {
+    expect(parseBindIndex('1000')).toEqual({ ok: false, error: MESSAGES.playerStatusIndexOnly })
+    expect(parseBindIndex('2000000000')).toEqual({ ok: false, error: MESSAGES.playerStatusIndexOnly })
+  })
+
+  it('0 与其它写法给用法提示', () => {
+    expect(parseBindIndex('0')).toEqual({ ok: false, error: MESSAGES.playerStatusUsage })
+    expect(parseBindIndex('-1')).toEqual({ ok: false, error: MESSAGES.playerStatusUsage })
+    expect(parseBindIndex('abc')).toEqual({ ok: false, error: MESSAGES.playerStatusUsage })
+    expect(parseBindIndex('1 2')).toEqual({ ok: false, error: MESSAGES.playerStatusUsage })
   })
 })
 

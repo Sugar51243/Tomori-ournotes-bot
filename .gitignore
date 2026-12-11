@@ -1,6 +1,5 @@
-# 容器级忽略 —— 各项目自己的规则在 bot/.gitignore 与 database/.gitignore
-# web 项目为私有部署，不随本仓库发布
-/web/
+# 容器级忽略 —— 各项目自己的规则在 bot/.gitignore、database/.gitignore 与 web/.gitignore
+# web 的 .env / data / dist / node_modules 由 web/.gitignore 负责
 
 # 测试结果统一放这里供目检, 检完即删(不进发布)
 /测试结果/

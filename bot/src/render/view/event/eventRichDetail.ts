@@ -8,7 +8,7 @@ import { drawBackground } from '../../component/background';
 import { drawServerIcon } from '../../component/serverIcon';
 import { relatedGachasOfEvent } from '../../../db/adapter';
 import { drawRelatedSection, relatedSectionHeight, toRelatedItems } from '../relatedSection';
-import { fillTextCentered, formatDateTime } from '../../component/draw';
+import { fillTextCentered, formatDateTime, wrapTextLines } from '../../component/draw';
 import { FONT_STACK, cjkFontFamily } from '../../component/fonts';
 
 /**
@@ -107,13 +107,12 @@ function section(ctx: Ctx, y: number, title: string): number {
     return drawSectionBand(ctx, WIDTH, y, title, MARGIN);
 }
 
-/** 活动新曲角标: 黑框红底白字, 紧跟在曲目 ID 右方(与 ID 同行) */
-function drawNewSongBadge(ctx: Ctx, x: number, centerY: number): void {
-    const text = '活动新曲';
+/** 曲目角标: 黑框 + 指定底色白字, 紧跟在曲目 ID 右方(与 ID 同行), 返回占用宽度 */
+function drawSongBadge(ctx: Ctx, x: number, centerY: number, text: string, color: string): number {
     ctx.font = cjkFontFamily(9);
     const w = Math.ceil(ctx.measureText(text).width) + 8;
     const h = 14;
-    ctx.fillStyle = '#c8102e';
+    ctx.fillStyle = color;
     ctx.fillRect(x, centerY - h / 2, w, h);
     ctx.strokeStyle = '#000';
     ctx.lineWidth = 1;
@@ -122,6 +121,17 @@ function drawNewSongBadge(ctx: Ctx, x: number, centerY: number): void {
     ctx.textAlign = 'center';
     fillTextCentered(ctx, text, x + w / 2, centerY, w - 4);
     ctx.textAlign = 'left';
+    return w;
+}
+
+/** 活动新曲角标（红底） */
+function drawNewSongBadge(ctx: Ctx, x: number, centerY: number): number {
+    return drawSongBadge(ctx, x, centerY, '活动新曲', '#c8102e');
+}
+
+/** 试炼曲角标（青底） */
+function drawTrialSongBadge(ctx: Ctx, x: number, centerY: number): number {
+    return drawSongBadge(ctx, x, centerY, '试炼曲', '#0f7f96');
 }
 
 /** 细分割线 */
@@ -188,10 +198,17 @@ async function drawCardGrid(ctx: Ctx, server: Server, cards: Array<{ ref: EventC
 }
 
 /** 一个奖励条目(道具或卡片): 图标 + ×数量, 返回占用宽度 */
-async function drawRewardChip(ctx: Ctx, server: Server, item: EventRewardItem, x: number, y: number, iconSize = 24): Promise<void> {
+async function drawRewardChip(
+    ctx: Ctx, server: Server, item: EventRewardItem, x: number, y: number,
+    iconSize = 24,
+    /** 数量文案字号（紧凑表格用更小的字号，见 trial 表） */
+    fontSize = 12,
+    /** 条目之间的间距（同样只在紧凑表格里收窄） */
+    gap = REWARD_CHIP_GAP
+): Promise<number> {
     if (item.kind === 'item') {
         await drawItemIcon(ctx, server, item.imagePath, item.id, x, y, iconSize);
-    } else {
+    } else if (item.kind === 'member' || item.kind === 'support') {
         const logical = item.kind === 'member'
             ? `MemberCard/${item.id}/member_thumbnail/member_thumbnail.webp`
             : `SupportCard/${item.id}/snap_thumbnail/snap_thumbnail.webp`;
@@ -200,20 +217,32 @@ async function drawRewardChip(ctx: Ctx, server: Server, item: EventRewardItem, x
             const scale = Math.min(iconSize / img.width, iconSize / img.height);
             ctx.drawImage(img, x, y, img.width * scale, img.height * scale);
         }
+    } else {
+        // kind === 'other'：没有名称表可查的资源类型（如 17）。画一个灰底「?」占位，
+        // 否则数量文案会孤零零地跟在上一枚图标后面，看起来像它的数量。
+        ctx.fillStyle = '#4a4f57';
+        ctx.fillRect(x, y, iconSize, iconSize);
+        ctx.fillStyle = '#D8DEE8';
+        ctx.font = `bold ${Math.max(7, Math.round(iconSize * 0.75))}px "Arial"`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('?', x + iconSize / 2, y + iconSize / 2);
+        ctx.textAlign = 'left';
     }
-    ctx.font = cjkFontFamily(12);
+    ctx.font = cjkFontFamily(fontSize);
     ctx.fillStyle = '#E6ECF5';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     const label = `×${item.count.toLocaleString('en-US')}`;
     ctx.fillText(label, x + iconSize + 3, y + iconSize / 2, REWARD_COUNT_MAX_W);
+    return rewardChipWidth(ctx, item, iconSize, fontSize, gap);
 }
 
 /** 一个奖励条目会占多宽 —— 与 drawRewardChip 用同一套算法, 保证流式排版算得准 */
-function rewardChipWidth(ctx: Ctx, item: EventRewardItem, iconSize: number): number {
-    ctx.font = cjkFontFamily(12);
+function rewardChipWidth(ctx: Ctx, item: EventRewardItem, iconSize: number, fontSize = 12, gap = REWARD_CHIP_GAP): number {
+    ctx.font = cjkFontFamily(fontSize);
     const label = `×${item.count.toLocaleString('en-US')}`;
-    return iconSize + 3 + Math.min(ctx.measureText(label).width, REWARD_COUNT_MAX_W) + REWARD_CHIP_GAP;
+    return iconSize + 3 + Math.min(ctx.measureText(label).width, REWARD_COUNT_MAX_W) + gap;
 }
 
 /** 分数门槛的紧凑写法: 2230465 -> 2.23M(表里空间有限) */
@@ -326,13 +355,176 @@ async function renderContent(ctx: Ctx, server: Server, event: Event, bannerH: nu
             ctx.fillStyle = '#7ec8ff';
             const idText = `ID ${song.musicId}`;
             ctx.fillText(idText, tx, sy + 4, 160);
-            // 新曲角标跟在 ID 右方(与 ID 同一行居中)
-            if (song.isNew) drawNewSongBadge(ctx, tx + ctx.measureText(idText).width + 6, sy + 11);
+            // 角标跟在 ID 右方(与 ID 同一行居中); 新曲与试炼曲可以同时出现（活动新曲就是试炼曲）
+            let badgeX = tx + ctx.measureText(idText).width + 6;
+            if (song.isNew) badgeX += drawNewSongBadge(ctx, badgeX, sy + 11) + 4;
+            if (song.isTrial) drawTrialSongBadge(ctx, badgeX, sy + 11);
             ctx.font = cjkFontFamily(13);
             ctx.fillStyle = '#FFF';
             ctx.fillText(song.title, tx, sy + 24, 200);
         }
         y += Math.ceil(event.songs.length / cols) * (SIZE + 10);
+    }
+
+    // ---- 2.6 试炼任务（仅试炼活动）: 同系列任务内容相同、只有数值不同 → 压成 15 行 × 8 列的表 ----
+    if (event.trialLevels.length) {
+        const missionCount = event.trialLevels.reduce((n, l) => n + l.missions.length, 0);
+        y = section(ctx, y, `试炼任务（${event.trialLevels.length} 层 · ${missionCount} 项）`);
+        // 列：层 | 8 个任务系列 | 层奖励
+        const LEVEL_W = 58;
+        const REWARD_W = 146;
+        const TASK_W = (WIDTH - MARGIN * 2 - LEVEL_W - REWARD_W) / 8;
+        const TBL_HEADER_H = 22;
+        // 每行三行小字：条件值 / 任务奖励 / 限定条件
+        const TBL_ROW_H = 38;
+        const TASK_HEADERS = ['得分', 'LIFE', '判定以下', '连击', '击奏得分', '击奏JUST', '击奏COMBO', '击奏LUCK'];
+        const tableX = MARGIN;
+        const tableW = WIDTH - MARGIN * 2;
+        const colX = (i: number): number => tableX + LEVEL_W + i * TASK_W;
+
+        // 表头
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        ctx.font = cjkFontFamily(10);
+        ctx.fillStyle = '#9aa4b2';
+        ctx.fillText('层', tableX + LEVEL_W / 2, y + TBL_HEADER_H / 2, LEVEL_W - 4);
+        for (let i = 0; i < TASK_HEADERS.length; i++) {
+            ctx.fillText(TASK_HEADERS[i], colX(i) + TASK_W / 2, y + TBL_HEADER_H / 2, TASK_W - 4);
+        }
+        ctx.fillText('层奖励', tableX + LEVEL_W + 8 * TASK_W + REWARD_W / 2, y + TBL_HEADER_H / 2, REWARD_W - 4);
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(tableX, y + TBL_HEADER_H + 0.5);
+        ctx.lineTo(tableX + tableW, y + TBL_HEADER_H + 0.5);
+        ctx.stroke();
+        y += TBL_HEADER_H;
+
+        for (const level of event.trialLevels) {
+            const rowTop = y;
+            // EX 层整行淡金底，普通层隔行深浅交替
+            ctx.fillStyle = level.isEx
+                ? 'rgba(255,215,110,0.08)'
+                : (level.level % 2 ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.08)');
+            ctx.fillRect(tableX, rowTop, tableW, TBL_ROW_H);
+
+            // 层号 + EX
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.font = `bold 10px ${CJK}`;
+            ctx.fillStyle = level.isEx ? '#ffd76e' : '#DDD';
+            ctx.fillText(`第 ${level.level} 层`, tableX + 4, rowTop + TBL_ROW_H / 2, LEVEL_W - 8);
+            if (level.isEx) {
+                ctx.font = cjkFontFamily(8);
+                ctx.fillStyle = '#c8102e';
+                ctx.fillRect(tableX + 4, rowTop + 2, 20, 11);
+                ctx.fillStyle = '#FFF';
+                fillTextCentered(ctx, 'EX', tableX + 14, rowTop + 7.5, 18);
+            }
+
+            // 8 个系列：只放阈值，附注（难度/等级/乐团/仅试炼曲）放第二行
+            const byType = new Map(level.missions.map(m => [m.tryType, m]));
+            for (let i = 1; i <= 8; i++) {
+                const mission = byType.get(i);
+                const x = colX(i - 1);
+                ctx.textAlign = 'center';
+                // 条件值里含「以下」等中文，必须走 CJK 字体栈（裸 Arial 会出豆腐块）
+                ctx.font = cjkFontFamily(9);
+                ctx.fillStyle = mission ? '#FFF' : '#5c6572';
+                ctx.fillText(mission ? mission.valueText : '—', x + TASK_W / 2, rowTop + 9, TASK_W - 4);
+                if (mission?.rewardText) {
+                    ctx.font = cjkFontFamily(7.5);
+                    ctx.fillStyle = '#ffd76e';
+                    ctx.fillText(mission.rewardText, x + TASK_W / 2, rowTop + 20, TASK_W - 4);
+                }
+                if (mission?.tags.length) {
+                    ctx.font = cjkFontFamily(7);
+                    ctx.fillStyle = '#7ec8ff';
+                    ctx.fillText(mission.tags.join(' · '), x + TASK_W / 2, rowTop + 31, TASK_W - 4);
+                }
+            }
+
+            // 层奖励：紧凑 chip（小图标/小字号/窄间距），最多画 3 个 + 剩余数量。
+            // 用默认 12px/26 间距会越出表格右边界（实测 ×160 后面的 +1 被画到边框外）。
+            let rx = tableX + LEVEL_W + 8 * TASK_W + 4;
+            const shown = level.rewards.slice(0, 3);
+            for (const item of shown) {
+                rx += await drawRewardChip(ctx, server, item, rx, rowTop + (TBL_ROW_H - 10) / 2, 10, 9, 8);
+            }
+            if (level.rewards.length > shown.length) {
+                ctx.font = cjkFontFamily(8);
+                ctx.fillStyle = '#9aa4b2';
+                ctx.textAlign = 'left';
+                ctx.fillText(`+${level.rewards.length - shown.length}`, rx + 1, rowTop + TBL_ROW_H / 2);
+            }
+
+            // 行分隔线
+            ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+            ctx.beginPath();
+            ctx.moveTo(tableX, rowTop + TBL_ROW_H + 0.5);
+            ctx.lineTo(tableX + tableW, rowTop + TBL_ROW_H + 0.5);
+            ctx.stroke();
+            y += TBL_ROW_H;
+        }
+        // 竖线（列分隔）：左边缘、层/任务边界、8 条任务边界、层奖励左右边界
+        ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+        const top = y - event.trialLevels.length * TBL_ROW_H - TBL_HEADER_H;
+        const vLines = [
+            tableX,
+            tableX + LEVEL_W,
+            ...Array.from({ length: 8 }, (_, i) => colX(i)),
+            tableX + LEVEL_W + 8 * TASK_W,
+            tableX + tableW
+        ];
+        for (const lineX of vLines) {
+            ctx.beginPath();
+            ctx.moveTo(lineX + 0.5, top);
+            ctx.lineTo(lineX + 0.5, y);
+            ctx.stroke();
+        }
+        // 图例：说明三行小字各是什么（同系列任务内容相同，只有数值/奖励不同）
+        ctx.font = cjkFontFamily(9);
+        ctx.fillStyle = '#8a93a0';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+            '每格第一行 = 条件值；第二行 = 该任务给的活动点数 + 活动道具数量；第三行 = 限定条件（难度 / 等级 / 乐团 / 仅试炼曲）。',
+            MARGIN + 2, y + 8, WIDTH - MARGIN * 2 - 4
+        );
+        y += 18;
+    }
+
+    // ---- 2.7 试炼曲总分奖励（仅试炼活动）: 三首试炼曲总分 → 奖励 ----
+    if (event.trialScoreRewards.length) {
+        y = section(ctx, y, `试炼曲总分奖励（${event.trialScoreRewards.length} 档）`);
+        const colW = (WIDTH - MARGIN * 2) / 5;
+        const CELL_H = 36;
+        for (let i = 0; i < event.trialScoreRewards.length; i++) {
+            const row = event.trialScoreRewards[i];
+            const x = MARGIN + (i % 5) * colW;
+            const cy = y + Math.floor(i / 5) * CELL_H;
+            ctx.fillStyle = 'rgba(0,0,0,0.22)';
+            ctx.fillRect(x, cy, colW - 8, CELL_H - 5);
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = 'right';
+            ctx.font = 'bold 11px "Arial"';
+            ctx.fillStyle = '#8fd0ff';
+            ctx.fillText(compactScore(row.totalScore), x + 54, cy + (CELL_H - 5) / 2, 54);
+            ctx.textAlign = 'left';
+            // 一格只有 ~160px：紧凑 chip 最多画 2 个 + 剩余数量（默认 16px/26 间距会把
+            // 45.00M 那格的 ×320 画到格子外）。
+            let cx = x + 58;
+            const shown = row.rewards.slice(0, 2);
+            for (const item of shown) {
+                cx += await drawRewardChip(ctx, server, item, cx, cy + 7, 11, 9, 7);
+            }
+            if (row.rewards.length > shown.length) {
+                ctx.font = cjkFontFamily(9);
+                ctx.fillStyle = '#9aa4b2';
+                ctx.fillText(`+${row.rewards.length - shown.length}`, cx + 1, cy + (CELL_H - 5) / 2, 24);
+            }
+        }
+        y += Math.ceil(event.trialScoreRewards.length / 5) * CELL_H + 4;
     }
 
     // ---- 3. 加成对象 ----

@@ -10,8 +10,11 @@ import { cjkFontFamily } from '../../component/fonts';
 import { fillTextCentered, cleanText } from '../../component/draw';
 
 /**
- * B25（BEST 25）单图: 25 行紧凑表 —— 名次 / 封面+曲名 / 难度 / 等级 / 计入值 / 分数。
- * 计入值口径与网页一致: AP 记谱面等级、FC 记等级-1（页脚注明）。
+ * B25（BEST 25）单图: Rating 带（**Rating = 入榜计入值的平均**，右上角是游戏自己的
+ * HIGH SCORE RATING）+ 25 行紧凑表 —— 名次 / 封面+曲名 / 难度 / 等级 / 计入值 / 分数。
+ *
+ * 口径与网页、参考站一致：计入值 AP 记谱面等级原值、FC 记原值-1（只统计 FC/AP），
+ * 取计入值最高的 25 首，**Rating 是它们的平均、排名不看分数**；分数列是导入记录里的最高分。
  */
 
 const WIDTH = 820;
@@ -40,6 +43,14 @@ export interface B25View {
     playerId: string;
     /** 展示名（账号包备注/玩家名） */
     title: string;
+    /**
+     * **B25 Rating**：入榜那几首「计入值」的平均（= 参考站/网页那个 Rating）。
+     * 与 `totalRating`（游戏自己的 HIGH SCORE RATING 合计）不是一个东西 —— 别混。
+     */
+    ratingAvg: number;
+    /** 入榜首数（Rating 的分母） */
+    ratingCount: number;
+    /** 游戏自己的 HIGH SCORE RATING 合计（账号包 hr[] 求和；对照用，不参与 Rating） */
     totalRating: number;
     /** 有记录的歌数（账号包 stats；未公开时没有） */
     totalSongs?: number;
@@ -100,8 +111,49 @@ async function drawRow(ctx: SKRSContext2D, row: B25Row, rank: number, y: number)
     ctx.textAlign = 'left';
 }
 
+/** Rating 带的高度（Rating 大字 + HIGH SCORE RATING + 口径小字） */
+const RATING_BAND_H = 52;
+
+/**
+ * Rating 带：**B25 的核心数字 = Rating**（入榜谱面「计入值」的平均，与参考站/网页同口径），
+ * 右上角才是游戏自己的 HIGH SCORE RATING（对照用）。参考站也是这么排的（Rating 大字 + N 首平均）。
+ */
+function drawRatingBand(ctx: SKRSContext2D, view: B25View, y: number): void {
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(MARGIN, y, WIDTH - MARGIN * 2, RATING_BAND_H - 6);
+    ctx.textBaseline = 'middle';
+
+    ctx.textAlign = 'left';
+    ctx.font = cjkFontFamily(11);
+    ctx.fillStyle = '#9aa4b2';
+    ctx.fillText('Rating', MARGIN + 10, y + 11);
+    const valueText = view.ratingAvg.toFixed(2);
+    ctx.font = 'bold 28px "Arial"';
+    ctx.fillStyle = '#ffd76e';
+    ctx.fillText(valueText, MARGIN + 10, y + 29);
+    const valueW = ctx.measureText(valueText).width;
+    ctx.font = cjkFontFamily(11);
+    ctx.fillStyle = '#8a93a0';
+    ctx.fillText(
+        `${view.ratingCount} 首计入值的平均（AP 记谱面等级原值、FC 记原值 − 1）`,
+        MARGIN + 18 + valueW,
+        y + 33,
+        WIDTH - MARGIN * 2 - 28 - valueW - 190
+    );
+
+    ctx.textAlign = 'right';
+    ctx.font = cjkFontFamily(11);
+    ctx.fillStyle = '#9aa4b2';
+    ctx.fillText('HIGH SCORE RATING', WIDTH - MARGIN - 10, y + 11);
+    ctx.font = 'bold 20px "Arial"';
+    ctx.fillStyle = '#e6e6e6';
+    ctx.fillText(formatScore(view.totalRating), WIDTH - MARGIN - 10, y + 31);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+}
+
 export async function drawB25List(server: Server, view: B25View, compress: boolean): Promise<Buffer> {
-    const height = HEADER_H + MARGIN + TABLE_HEAD_H + view.rows.length * ROW_H + FOOTER_H + MARGIN;
+    const height = HEADER_H + MARGIN + RATING_BAND_H + TABLE_HEAD_H + view.rows.length * ROW_H + FOOTER_H + MARGIN;
     const canvas = createCanvas(WIDTH, height);
     const ctx = canvas.getContext('2d');
     await drawBackground(ctx, WIDTH, height, { server });
@@ -125,10 +177,14 @@ export async function drawB25List(server: Server, view: B25View, compress: boole
     // 带中文的单元格必须走 CJK 字体栈(裸 Arial 会出豆腐块)
     ctx.font = cjkFontFamily(14);
     ctx.fillStyle = '#ffd76e';
-    fillTextCentered(ctx, `总计值 ${formatScore(view.totalRating)}`, WIDTH - MARGIN, metaMidY, 200);
+    // 歌曲未公开/拿不到完成状态时没有这个数，就不画（别写成「有记录 — 首」）
+    if (view.totalSongs !== undefined) fillTextCentered(ctx, `有记录 ${view.totalSongs} 首`, WIDTH - MARGIN, metaMidY, 200);
     ctx.textAlign = 'left';
 
     let y = HEADER_H + MARGIN;
+    // Rating 带（B25 的核心数字；游戏自己的 HIGH SCORE RATING 放它右上角）
+    drawRatingBand(ctx, view, y);
+    y += RATING_BAND_H;
 
     // 表头
     ctx.font = cjkFontFamily(12);
@@ -154,9 +210,11 @@ export async function drawB25List(server: Server, view: B25View, compress: boole
     ctx.fillStyle = '#8a93a0';
     const songText = view.totalSongs !== undefined ? ` · 有记录 ${view.totalSongs} 首` : '';
     ctx.fillText(
-        `计入值 = AP 记谱面等级 / FC 记等级-1（取全账号最高的 25 张谱面）；谱面等级为导入时按当时服务器解析${songText}`,
+        `计入值 = AP 记谱面等级原值 / FC 记原值-1，只统计 FC/AP（「完成」不计入）；取计入值最高的 25 首，同值原值高的在前${songText}`,
         MARGIN, y + 9, WIDTH - MARGIN * 2);
-    ctx.fillText('数据来源：网页账号包（玩家自行导入的快照，非实时）', MARGIN, y + 24, WIDTH - MARGIN * 2);
+    ctx.fillText(
+        'Rating = 这 25 首计入值的平均（排名不看分数）；分数列来自导入记录里该难度的最高分 · 数据来源：网页账号包（非实时）',
+        MARGIN, y + 24, WIDTH - MARGIN * 2);
 
     return outputFinalBuffer(canvas, compress);
 }

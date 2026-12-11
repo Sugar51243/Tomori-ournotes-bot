@@ -1,6 +1,6 @@
 import { ensureFuzzyIndex } from './fuzzyIndex';
 import { refreshRegion, storeFor } from '../db/adapter';
-import { fuzzySearch, match, checkRelationList, targetHasSubstring, FuzzySearchResult } from './fuzzySearch';
+import { fuzzySearch, getFuzzyConfig, match, checkRelationList, targetHasSubstring, FuzzySearchResult } from './fuzzySearch';
 import { Server, serverProfile, withServer } from '../features/types/Server';
 import { Song } from '../features/types/Song';
 import { Card } from '../features/types/Card';
@@ -152,6 +152,24 @@ export async function searchSongs(server: Server, matches: FuzzySearchResult): P
     return filterSongs(server, resolved);
 }
 
+/**
+ * 一组词在某个分类的别名里**最多能同时命中多少个**（同一别名内的命中数取最大）。
+ * 用来判断「这些词更像一首歌的标题，还是更像一个乐团/活动名」。
+ */
+function maxAliasHits(bucket: Record<string, Array<string | number>> | undefined, words: string[]): number {
+    if (!bucket || !words.length) return 0;
+    let best = 0;
+    for (const aliases of Object.values(bucket)) {
+        for (const alias of aliases) {
+            if (typeof alias !== 'string') continue;
+            let hits = 0;
+            for (const word of words) if (alias.includes(word)) hits++;
+            if (hits > best) best = hits;
+        }
+    }
+    return best;
+}
+
 /** 自信息 / 关联维度 -> 歌曲的匹配条件 */
 async function resolveSongMatches(server: Server, matches: FuzzySearchResult): Promise<FuzzySearchResult | undefined> {
     const out = pickKeys(matches, FILTER_KEYS);
@@ -159,9 +177,31 @@ async function resolveSongMatches(server: Server, matches: FuzzySearchResult): P
         // ID 命中时其余维度一并保留(多参数 AND); 目标没有的键由 match() 忽略
         return { ...matches };
     }
+    const words = substringWords(matches);
+
+    /**
+     * **歌名优先于关联实体**：如果这些词在某个完整歌名里命中的数量，比在任何
+     * 乐团/角色/活动名里都多，就说明用户输入的是「歌名（+筛选词）」，不能再拿
+     * `_all` 去猜乐团/活动 —— 否则 "Keep on Riddim lv26" 里的 `on` 会作为活动名的
+     * 子串被吃掉，结果被缩到那几期活动的曲目。
+     *
+     * 反例（必须保留关联）："shake your soul" 在活动名里命中 3 个词、在歌名里 0 个，
+     * 仍然按活动 -> 曲目解析。
+     */
+    const config = getFuzzyConfig(server);
+    const songHits = maxAliasHits(config['songId'], words);
+    const relationHits = Math.max(
+        maxAliasHits(config['bandId'], words),
+        maxAliasHits(config['characterId'], words),
+        maxAliasHits(config['eventId'], words)
+    );
+    if (songHits > 0 && songHits > relationHits) {
+        // 只保留筛选维度与 `_all`，由 match() 在歌名/乐团名字段里做 AND 子串匹配
+        return Object.keys(out).length ? out : undefined;
+    }
+
     // 关联: 乐团(歌曲自带 bandId) / 角色(-> 所属乐团) / 活动(-> 活动曲目)
     // 精确命中(索引键)与子串命中(_all, 如只搜活动名词干)都算
-    const words = substringWords(matches);
     const ledger = makeWordLedger(server);
     const bandIds = mergeNumbers(numIds(matches, 'bandId'), ledger.ids('bandId', words));
     if (bandIds.length) out['bandId'] = bandIds;
@@ -269,9 +309,16 @@ export async function searchCards(server: Server, matches: FuzzySearchResult, ki
     // "已消费的词不再解析关联"里处理掉)。
     const { _all: residual, ...base } = effective;
     const residualWords = ((residual ?? []) as Array<string | number>).map(w => String(w).toLowerCase());
+    // 成员卡与支援卡是两个独立的 ID 空间: 命中 cardId 时支援卡目标根本没有这个键,
+    // match() 会把它当作「不适用」放过 —— 必须在类型层面先排掉另一类。
+    const onlyMember = base['cardId'] !== undefined;
+    const onlySupport = base['supportCardId'] !== undefined;
     const cards: AnyCard[] = [];
     for (const { card, target } of candidates) {
-        const key = isMemberCard(card) ? `m:${card.cardId}` : `s:${(card as SupportCard).supportCardId}`;
+        const member = isMemberCard(card);
+        if (onlyMember && !member) continue;
+        if (onlySupport && member) continue;
+        const key = member ? `m:${card.cardId}` : `s:${(card as SupportCard).supportCardId}`;
         if (relatedKeys?.size && !relatedKeys.has(key)) continue;
         if (!match(base, target, [])) continue;
         if (residualWords.length && !residualWords.every(w => targetHasSubstring(target, w))) continue;

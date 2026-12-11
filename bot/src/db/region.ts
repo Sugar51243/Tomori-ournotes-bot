@@ -1,4 +1,4 @@
-import { Server, SERVER_LIST } from '../features/types/Server';
+import { Server } from '../features/types/Server';
 import { MasterDataStore } from './masterdata';
 
 /**
@@ -42,9 +42,4 @@ export function storeFor(server: Server): MasterDataStore {
 /** 检查该区域 dataVersion 是否变化, 变化则只重置这个区域 */
 export async function refreshRegion(server: Server): Promise<void> {
     await regionFor(server).store.refresh();
-}
-
-/** 全部区域(供 /health 之类的入口) */
-export async function refreshAllRegions(): Promise<void> {
-    await Promise.all(SERVER_LIST.map(s => refreshRegion(s).catch(() => undefined)));
 }

@@ -19,7 +19,7 @@ import type { h } from 'koishi'
 import type { BackendItem } from '../backend'
 import { SERVER_LIST } from '../server'
 import type { Server } from '../server'
-import { announcementHeader, createSseParser, decodeAnnouncementEvent } from './sse'
+import { createSseParser, decodeAnnouncementEvent } from './sse'
 import type { SseEvent } from './sse'
 import type { ChannelKey, SubscriptionStore } from './subscription'
 
@@ -134,7 +134,13 @@ export function createStreamManager(
     deps.log('info', `[${server}] 公告${payload.kind === 'updated' ? '更新' : '新增'}: ${payload.title}（订阅频道 ${targets.length}）`)
     if (!targets.length) return
 
-    const elements = [...deps.render([{ type: 'string', string: announcementHeader(payload) }]), ...deps.render(payload.images)]
+    // 只发公告详情图：标题已经画在图片顶部，再补一条文字抬头在公告密集时会造成信息压力。
+    // 日志里仍保留 title，排查时能看出推的是哪一条。
+    const elements = deps.render(payload.images)
+    if (!elements.length) {
+      deps.log('warn', `[${server}] 公告${payload.kind === 'updated' ? '更新' : '新增'}没有可发送的图片，已跳过`)
+      return
+    }
     for (const target of targets) {
       // 即发即忘：一个慢/挂掉的频道不能拖住整条流的读取
       void deps.send(target, elements).catch((error) => {

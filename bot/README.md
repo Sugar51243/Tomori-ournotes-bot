@@ -87,7 +87,7 @@ npm run build && npm start
 ## 6. 启动步骤
 
 1. 启动服务：`npm start`（或 `start.bat` / 开发用 `dev.bat`）
-2. 默认监听 `http://127.0.0.1:3000`（`PORT`/`LOCATION` 可改；`LOCATION=0.0.0.0` 对外公开）；用 `GET /health` 检查，返回各区域 dataVersion 与运行时长
+2. 默认监听 `http://127.0.0.1:3002`（`PORT`/`LOCATION` 可改；`LOCATION=0.0.0.0` 对外公开）；用 `GET /health` 检查，返回各区域 dataVersion 与运行时长
 3. 缓存目录默认 `./cache`（已 gitignore），可整目录删除后按需重建
 4. 可选：启用社区功能需部署 `database/` 并配置 `.env`，见 [doc/community.md](doc/community.md)
 

@@ -4,6 +4,7 @@
  * 数据对照数值）。除 import 来源与下方补充的类型别名外，不要改动运算本体 ——
  * 尤其是 bp（×10000）与 f32(Math.fround) 的往返，那是照游戏客户端舍入逐步对齐的。
  */
+
 import type { MasterBundle, RateTriple, SupportCardTuple, MemberCardTuple } from './types';
 
 /**
@@ -23,7 +24,21 @@ const UNIT = 10000;
 const I32_MIN = -2147483648;
 const I32_MAX = 2147483647;
 
-type Vec3 = RateTriple;
+/**
+ * **队长所在的槽位（0 基）：3 号位 = 阵型中央那格。**
+ *
+ * 游戏里队长的展示位就是阵型中间那格，**队长技能由这张卡决定**（效果可能打全队或按目标）——
+ * 所以「谁是队长」= 「谁被摆在 3 号位」。这一个常量统管三处：`deckPower` 的默认队长、
+ * `arrangeBest` 的「队长试位」、以及界面/出图的「队长」金框（bot 与 web 同源）。
+ *
+ * 2026-10-11 修正：此前按「队首（下标 0）」算队长，与游戏不符（用户指出、参考站也是把队长
+ * 摆在中间那张）。**只动了队长落在哪一格，槽位映射没变**：数组下标 i 依旧 = 第 i+1 个技能槽位
+ * = 阵型第 i+1 位（左→右），也就是技能发动顺序 —— 判定比率/消耗档/最大出分的逐槽权重
+ *（`weights[档][槽]`）都吃这个顺序，别顺手重排数组。
+ */
+export const LEADER_SLOT_INDEX = 2;
+
+export type Vec3 = RateTriple;
 
 /**
  * 零向量。**冻结**：它会被当成「查不到就给个零」的默认值返回出去，
@@ -407,7 +422,7 @@ export interface DeckInput {
     bonus?: { perMember: EventBonus[]; perSupport: EventBonus[] };
     /** 精度档位，默认 precise */
     precision?: DeckPrecision;
-    /** 队长（成员卡 id）；不给就用第一张 */
+    /** 队长（成员卡 id）；不给就用 **3 号位**那张（见 LEADER_SLOT_INDEX） */
     leaderMemberId?: number;
     /** T.G.W CARD 等级（来自导入记录）。全量模型才用 */
     tgwCardRank?: number;
@@ -415,7 +430,21 @@ export interface DeckInput {
      * 正在打的歌。**全量模型必填**（类型加成与偏好曲要它），
      * precise 档传了也不影响结果。
      */
-    song?: { musicType: number; bestMusicTagIDs: number[] };
+    song?: { musicId?: number; musicType: number; bestMusicTagIDs: number[] };
+    /**
+     * **最大出分专用**：回忆点数（直加点数，加进 common 后再吃各百分比放大）。
+     * 角色回忆按角色 id、歌曲回忆按 `song.musicId`；不传 = 全 0（其它模式永不传）。
+     */
+    memories?: { characters: Map<number, number>; music: Map<number, number> };
+    /**
+     * **最大出分专用**：替换队长技能求值（参考实现口径：条件组 + 累计型 + 扩展目标选择器）。
+     * 给定队长卡、队长技能等级与整队卡（含乐团），返回逐位置的加成率。不传 = 现行 `leaderRates`。
+     */
+    leaderRatesFn?: (
+        leaderCard: MemberCardTuple,
+        leaderSkillLevel: number,
+        cards: Array<{ card: MemberCardTuple; bandId: number }>
+    ) => Vec3[];
 }
 
 export interface DeckPower {
@@ -469,8 +498,11 @@ export function deckPower(bundle: MasterBundle, input: DeckInput): DeckPower {
     );
 
     const full = input.precision === 'full';
-    // 队长技能由队长那张卡决定，效果可能打在全队上 —— 先整队算一遍
-    const leaderMember = input.members.find(m => m.cardId === input.leaderMemberId) ?? input.members[0];
+    // 队长技能由**3 号位**（阵型中央）那张卡决定，效果可能打在全队上 —— 先整队算一遍
+    //（`leaderMemberId` 只是显式覆盖的口子，正常调用都不传；人数不足 3 时退回最后一张）
+    const leaderMember =
+        input.members.find(m => m.cardId === input.leaderMemberId) ??
+        input.members[Math.min(LEADER_SLOT_INDEX, input.members.length - 1)];
     const leaderIndex = Math.max(0, input.members.findIndex(m => m === leaderMember));
     const leaderCard = leaderMember ? mcardById(bundle, leaderMember.cardId) : undefined;
     const leaderSkillLevel = leaderCard
@@ -478,13 +510,16 @@ export function deckPower(bundle: MasterBundle, input: DeckInput): DeckPower {
         : 1;
     const leaderRatePerSlot =
         full && leaderCard
-            ? leaderRates(bundle, leaderCard, leaderSkillLevel, cardInfos.filter(i => i.card))
+            ? (input.leaderRatesFn ?? ((card: MemberCardTuple, level: number, cards: Array<{ card: MemberCardTuple; bandId: number }>) =>
+                  leaderRates(bundle, card, level, cards)))(leaderCard, leaderSkillLevel, cardInfos.filter(i => i.card))
             : input.members.map(() => ZERO);
     const tgw = full ? tgwRate(bundle, input.tgwCardRank ?? 1) : 0;
 
     const components: Record<string, number> = {
         members: 0,
         characterRank: 0,
+        // 回忆点数只有「最大出分」会传；不传时**不出现这个键**（旧模式/旧夹具的输出保持逐字节不变）
+        ...(input.memories ? { memories: 0 } : {}),
         snaps: 0,
         bandItems: 0,
         leaderSkill: 0,
@@ -505,10 +540,15 @@ export function deckPower(bundle: MasterBundle, input: DeckInput): DeckPower {
         const memberEventRate = input.bonus?.perMember[i]?.parameter ?? 0;
         const base = addVec(ownBp, mulFloor(ownBp, [memberEventRate, memberEventRate, memberEventRate]));
 
-        // 角色等级是平坦加成：等级加成 + 总等级加成，三项各加一次
+        // 角色等级是平坦加成：等级加成 + 总等级加成（+ 最大分专用：角色回忆 + 歌曲回忆），三项各加一次
         const rank = input.characterRanks.get(info.characterId) ?? 1;
         const charBonus = bundle.charRank.bonus[Math.max(0, rank - 1)] ?? 0;
-        const flat = (charBonus + totalRankBonus) * UNIT;
+        const rankFlat = (charBonus + totalRankBonus) * UNIT;
+        const memoryPoints =
+            (input.memories?.characters.get(info.characterId) ?? 0) +
+            (input.song?.musicId !== undefined ? (input.memories?.music.get(input.song.musicId) ?? 0) : 0);
+        const memoryFlat = memoryPoints * UNIT;
+        const flat = rankFlat + memoryFlat;
         const characterFlat: Vec3 = [flat, flat, flat];
         const calculationBase = addVec(base, characterFlat);
 
@@ -571,7 +611,8 @@ export function deckPower(bundle: MasterBundle, input: DeckInput): DeckPower {
         slots.push(slot);
 
         components.members += sum3(toPoints(base));
-        components.characterRank += Math.floor((flat / UNIT) * 3);
+        components.characterRank += Math.floor((rankFlat / UNIT) * 3);
+        if (input.memories) components.memories += Math.floor((memoryFlat / UNIT) * 3);
         components.snaps += slot.support;
         components.bandItems += slot.bandItem;
         components.leaderSkill += Math.floor(sum3(leaderVec) / UNIT);
@@ -643,31 +684,52 @@ export const ASSUMED_SKILL_MULTIPLIER = 1;
  * - `'live'`：逐槽取**该槽成员卡的 live 技能**在**该卡技能等级**下的「无条件得分比率」
  *   （4★ L5 +130% 记 1.3；查 bundle.liveSkillRatios，缺数据回退 1.0）。
  *
- * 各方案的取值见 `baselineForScheme`（optimize.ts）：方案3（可自定义）默认统一 60%；方案0~2、4
- * 全量档 = 'live'、非全量档 = 50%。
+ * 各方案的取值见下方 `baselineForScheme` —— 注意它现在**只影响初步排序**（选池/取序）：
+ * 评级与收益一律按各队实际 live 技能算（用户 2026-10-10 拍板），普通模式同理
+ * （见 `NORMAL_RATING_BASELINE_NOTE`）。
  */
 export type SkillBaseline = number | number[] | 'live';
 
-/** 方案0 的统一技能基准：每槽 +60% */
+/** 统一技能基准：每槽 +60%（方案4 手填值的缺省档；旧版 bundle 的 'live' 回退档） */
 export const SKILL_BASELINE_FLAT = 0.6;
 /** 非全量档的技能基准：每槽 +50% */
 export const SKILL_BASELINE_PRECISE = 0.5;
 
-/** 该卡 live 技能的无条件得分比率（倍率；卡/技能/等级缺数据时回退 1.0 = +100%） */
-export function liveSkillBaseline(bundle: MasterBundle, member: OwnedMember): number {
+/** 该卡 live 技能的无条件得分档（**原始 bp**，10000 = 100%；缺数据回退 10000 = +100%） */
+export function liveSkillValue(bundle: MasterBundle, member: OwnedMember): number {
     const card = mcardById(bundle, member.cardId);
     const skillId = card ? Number(card[15] ?? 0) : 0;
-    if (!skillId) return 1;
+    if (!skillId) return 10000;
     const ratios = bundle.liveSkillRatios?.[String(skillId)];
-    if (!ratios || !ratios.length) return 1;
+    if (!ratios || !ratios.length) return 10000;
     const level = Math.min(ratios.length, Math.max(1, Math.round(member.liveSkillLevel ?? 1)));
     const value = Number(ratios[level - 1]);
-    return Number.isFinite(value) && value > 0 ? value / 10000 : 1;
+    return Number.isFinite(value) && value > 0 ? value : 10000;
+}
+
+/**
+ * 该卡 live 技能的无条件得分比率（倍率；卡/技能/等级缺数据时回退 1.0 = +100%）。
+ *
+ * ⚠ 只是 `liveSkillValue / 10000` 的便利写法：要**原始 bp 整数**的地方（如最大出分的自然摆法排序值）
+ * 请直接用 `liveSkillValue` —— 经「比率 × 10000」往返会引入浮点尾差。
+ */
+export function liveSkillBaseline(bundle: MasterBundle, member: OwnedMember): number {
+    return liveSkillValue(bundle, member) / 10000;
 }
 
 /** 旧版 bundle（v3，无 live 技能数据）时 'live' 基准的说明（界面/notes 用） */
 export const LIVE_DEGRADED_NOTE =
-    '主数据是**旧版**（v3，无 live 技能数据）：全量档技能基准回退为各槽统一 +60%；网页平台更新后自动恢复。';
+    '主数据是**旧版**（v3，无 live 技能数据）：技能基准回退为各槽统一 +60%；网页平台更新后自动恢复。';
+
+/**
+ * 普通模式的评级口径说明（notes / 出图用）。
+ *
+ * **普通模式没有「基准取序」这回事**：编队由综合力选出、全曲参与，评级与出分一律按该队各槽的
+ * **实际** live 技能基准算，与搜索方案、精度档无关；方案里的手填 / 常数基准只在活动模式的搜索里
+ * 起作用（见 `baselineForScheme`）。
+ */
+export const NORMAL_RATING_BASELINE_NOTE =
+    '技能基准：评级与出分按该队各槽实际 live 技能（各卡在该卡技能等级下的无条件得分比率）计算，普通模式下与搜索方案无关。';
 
 /** bundle 里有没有 live 技能数据（v4 起才有；v3 旧版没有 ⇒ 'live' 基准要回退） */
 export function liveSkillsAvailable(bundle: MasterBundle): boolean {
@@ -682,7 +744,7 @@ export function memberCharacterId(bundle: MasterBundle, member: OwnedMember): nu
 
 /**
  * 同一角色只能上一张角色卡（参考站组卡器的合法性检查 "duplicate-character: 此角色已在第 n 槽"）。
- * 组合枚举要过滤掉重复角色的队伍; 逐档替换（方案3）也要用它做合法性校验。
+ * 组合枚举要过滤掉重复角色的队伍; 逐档替换（方案5）也要用它做合法性校验。
  */
 export function hasDuplicateCharacter(bundle: MasterBundle, members: OwnedMember[]): boolean {
     const seen = new Set<number>();
@@ -698,7 +760,7 @@ export function hasDuplicateCharacter(bundle: MasterBundle, members: OwnedMember
 export function deckSkillBaseline(bundle: MasterBundle, members: OwnedMember[], baseline: SkillBaseline): number[] {
     if (typeof baseline === 'number') return members.map(() => baseline);
     if (Array.isArray(baseline)) {
-        // 手填的逐槽值（方案0 的五项输入）；短的向后取最后一项/默认值
+        // 手填的逐槽值（方案4 的五项输入）；短的向后取最后一项/默认值
         const fallback = baseline[baseline.length - 1] ?? SKILL_BASELINE_FLAT;
         return members.map((_, i) => baseline[i] ?? fallback);
     }
@@ -726,17 +788,17 @@ export function expectedScoreBaseline(power: number, chart: ChartEfficiency, ski
     return Math.floor(power * baselineRate(chart, skills));
 }
 
-/** 组卡搜索方案（网页组卡器可选；bot 固定方案0） */
-export type DeckScheme = 0 | 1 | 2 | 3 | 4;
+/** 组卡搜索方案（网页组卡器可选；bot 固定方案4 —— **只作用于活动模式**，普通模式不读它） */
+export type DeckScheme = 0 | 1 | 2 | 3 | 4 | 5;
 
 /**
- * 方案 → 技能基准：
- * - 方案0（现有算法）：各槽统一 +60%（不区分精度）；
- * - 方案1~4：全量档 = 各卡 live 技能（该卡技能等级的无条件得分比率）、非全量档 = 每槽 +50%。
+ * 方案 → 技能基准（**只用于初步排序**（选池/取序）；评级与收益永远是各卡 live 技能）：
+ * - 方案4（基准取序·可自定义）：各槽手填值，缺省统一 +60%（不区分精度）；
+ * - 其余方案（方案1 = 暴力枚举）：全量档 = 各卡 live 技能、非全量档 = 每槽 +50%。
  */
 export function baselineForScheme(scheme: DeckScheme, precision: DeckPrecision, skillPercent?: number[]): SkillBaseline {
-    if (scheme === 3) {
-        // 方案3（基准取序·可自定义）的技能基准允许手填（参考站同款「五项手填值」）：默认五槽全 +60%
+    if (scheme === 4) {
+        // 方案4（基准取序·可自定义）的技能基准允许手填（参考站同款「五项手填值」）：默认五槽全 +60%
         if (skillPercent && skillPercent.length) {
             return skillPercent.map(v => (Number.isFinite(v) ? Math.min(1000, Math.max(0, v)) / 100 : SKILL_BASELINE_FLAT));
         }
@@ -745,17 +807,20 @@ export function baselineForScheme(scheme: DeckScheme, precision: DeckPrecision, 
     return precision === 'full' ? 'live' : SKILL_BASELINE_PRECISE;
 }
 
-/** 技能基准的说明文案（notes / 出图用） */
+/**
+ * 技能基准的说明文案（notes / 出图用）。
+ *
+ * 口径（用户 2026-10-10 拍板）：**评级与收益永远按该队各槽的实际 live 技能算**（该卡技能等级下的
+ * 无条件得分比率），与所选方案、精度档无关；方案自己的基准（方案4 手填值、非全量档 +50%、
+ * 方案2 的权力加权中位数）**只用于初步排序**（选池/取序），所以各方案的「最佳队伍」应当一致。
+ */
 export function skillBaselineNote(scheme: DeckScheme, precision: DeckPrecision, skillPercent?: number[]): string {
-    if (scheme === 3) {
+    if (scheme === 4) {
         const values = skillPercent?.length ? skillPercent.map(v => Math.round(v)) : [60, 60, 60, 60, 60];
-        return values.every(v => v === values[0])
-            ? `技能基准：各槽统一 +${values[0]}%（手填值，未使用各卡实际技能）。`
-            : `技能基准：各槽手填 ${values.join('/')}%（未使用各卡实际技能）。`;
+        const text = values.every(v => v === values[0]) ? `各槽统一 +${values[0]}%` : `各槽手填 ${values.join('/')}%`;
+        return `技能基准：评级与收益按各队各槽的实际 live 技能算；方案4 的${text}只用于初步排序（选池/取序）。`;
     }
-    return precision === 'full'
-        ? '技能基准：各槽按该卡 live 技能在该卡技能等级下的无条件得分比率（全量档口径）。'
-        : '技能基准：各槽统一 +50%（非全量档口径）。';
+    return '技能基准：评级与收益按各队各槽的实际 live 技能算（该卡技能等级下的无条件得分比率）；各方案的基准口径只用于初步排序。';
 }
 
 
@@ -777,8 +842,164 @@ export function scoreRank(chart: ChartEfficiency, score: number): [number, numbe
     return best;
 }
 
+/**
+ * 单局收益的**下取整**（游戏按整数发放，不足 1 的部分抹掉 —— 用户 2026-10-11 口径）。
+ *
+ * 用整数分子算（`count × (10000 + rate) / 10000`）再取整：两张都是整数，除法结果在双精度里
+ * 是正确舍入的，商为整数时不会被浮点误差带到下一档下面去（写成 `count * (1 + rate / 10000)` 才有这个风险）。
+ */
+export function floorPerPlay(count: number, rate: number): number {
+    return Math.floor((count * (10000 + rate)) / 10000);
+}
+
 /** 每小时能打多少局 */
 export function playsPerHour(chart: ChartEfficiency): number {
     if (!(chart.bgmMs > 0)) return 0;
     return 3600000 / (chart.bgmMs + OVERHEAD_MS);
+}
+
+/**
+ * 留影卡去重：同一张卡（cardId）只能有一份 —— 编队约束「支援卡不重复」的**兜底**。
+ *
+ * 正常账号包里每张留影只出现一次（实测两本包都无重复），各算法的组合枚举又是从池里取不同位置、
+ * 天然不会重复；但**池子若直接取自账号列表**，一旦上游数据出现同一张卡两行（版本合并、
+ * 同一张卡不同突破档等），组合就可能把同一张卡选中两次 —— 那是不合法的编队。
+ * 有重复时保留「等级 + 突破」更高的那一份（更好的那张）。
+ */
+export function dedupeSupports(supports: OwnedSupport[]): OwnedSupport[] {
+    const best = new Map<number, OwnedSupport>();
+    for (const s of supports) {
+        const cur = best.get(s.cardId);
+        if (!cur || s.level > cur.level || (s.level === cur.level && s.limitBreak > cur.limitBreak)) best.set(s.cardId, s);
+    }
+    return [...best.values()];
+}
+
+/**
+ * 「队长试位」：把每张成员卡依次摆到**队长位（3 号位）**、其余保持相对顺序，返回其中最好的一种
+ * （都不如原摆法就返回 null）。
+ *
+ * 队长位是**编队约束**（见 LEADER_SLOT_INDEX）：队长技能只由那一格出，所以「谁站中间」是真决策。
+ * `arrangeBest` 拿它当「天然摆法」的一支；方案5（队伍反采）没有完整的排列优化，用它做一次轻量试位 ——
+ * 所有会产出编队的路径都得过这一关，别各自写一份。
+ */
+export function arrangeLeader(
+    members: OwnedMember[],
+    supports: OwnedSupport[],
+    powerOf: (members: OwnedMember[], supports: OwnedSupport[]) => number
+): { members: OwnedMember[]; supports: OwnedSupport[]; power: number } | null {
+    const base = powerOf(members, supports);
+    let best: { members: OwnedMember[]; supports: OwnedSupport[]; power: number } | null = null;
+    // ⚠ 迭代的是**原摆法的快照**，但每次试探都以「当前最好」为底（取胜后就地更新）——
+    // 这是原先内联在 arrangeBest 里那份写法的语义，逐字保留：改了它，夹具里的期望值就对不上了。
+    let current = members;
+    for (const m of [...members]) {
+        const rest = current.filter(x => x !== m);
+        const trial = [...rest.slice(0, LEADER_SLOT_INDEX), m, ...rest.slice(LEADER_SLOT_INDEX)];
+        const power = powerOf(trial, supports);
+        if (power > (best?.power ?? base)) {
+            best = { members: trial, supports, power };
+            current = trial;
+        }
+    }
+    return best;
+}
+
+/**
+ * **排列优化**（成员↔留影配对 + 队长）：同一组「成员集 + 留影集」换个摆法，综合力能差好几个百分点 ——
+ * 队长技能只由**3 号位**（队长位，见 LEADER_SLOT_INDEX）那张卡决定、支援率与类型链接都吃
+ * 「成员 i ↔ 留影 i」的同位置配对，所以**怎么摆
+ * 本身就是决策的一部分**（实测同一套队：随手摆只能到某个评级，摆好了高一档）。
+ *
+ * 探索方式（每一次试探就是一次 `powerOf` 调用，成本可控）：
+ *   ① 天然摆法：成员力降序（反采用的就是这一种）/ 力降序 × 留影支援率降序 / 5 种队长试位
+ *      （`arrangeLeader`：把每张卡依次摆到 3 号位）；
+ *   ② 逐位爬山：成员两两交换、留影两两交换，取有提升的一步（≤3 轮）；
+ *   ③ 给了 `supportPool` 再补**留影替换**：每个槽位试换池里还没上场的卡（≤4 轮）——
+ *      调用方若只在池里取了几组固定组合（普通模式就是），这一步能把「组合采样」漏掉的好搭配找回来。
+ */
+export function arrangeBest(
+    bundle: MasterBundle,
+    members: OwnedMember[],
+    supports: OwnedSupport[],
+    powerOf: (members: OwnedMember[], supports: OwnedSupport[]) => number,
+    supportPool?: OwnedSupport[],
+    /**
+     * 「自然摆法」里成员那一条的排序值（缺省 = 卡力）。最大出分按**技能值**降序摆更贴目标
+     * —— 只是探索起点，后面照样逐位爬山。
+     */
+    naturalValueOf?: (m: OwnedMember) => number
+): { members: OwnedMember[]; supports: OwnedSupport[]; power: number } {
+    let bestMembers = [...members];
+    let bestSupports = [...supports];
+    let best = powerOf(bestMembers, bestSupports);
+    const tryOrder = (ms: OwnedMember[], ss: OwnedSupport[]): void => {
+        const power = powerOf(ms, ss);
+        if (power > best) {
+            best = power;
+            bestMembers = ms;
+            bestSupports = ss;
+        }
+    };
+    const rateOf = (s: OwnedSupport): number => supportRates(bundle, s).reduce((x, y) => x + y, 0);
+    const powerOfMember = (m: OwnedMember): number => memberPower(bundle, m)?.total ?? 0;
+    const orderValueOf = naturalValueOf ?? powerOfMember;
+
+    const byMemberPower = [...bestMembers].sort((a, b) => orderValueOf(b) - orderValueOf(a) || a.cardId - b.cardId);
+    tryOrder(byMemberPower, bestSupports);
+    tryOrder(byMemberPower, [...bestSupports].sort((a, b) => rateOf(b) - rateOf(a) || a.cardId - b.cardId));
+    // 5 种「队长试位」：把每张卡依次摆到 **3 号位**（队长位），其余保持相对顺序（与其余产队路径共用同一份实现）
+    const placed = arrangeLeader(bestMembers, bestSupports, powerOf);
+    if (placed) tryOrder(placed.members, placed.supports);
+
+    for (let round = 0; round < 3; round++) {
+        let improved = false;
+        for (let i = 0; i < bestMembers.length; i++) {
+            for (let j = i + 1; j < bestMembers.length; j++) {
+                const swapped = [...bestMembers];
+                [swapped[i], swapped[j]] = [swapped[j], swapped[i]];
+                const power = powerOf(swapped, bestSupports);
+                if (power > best + 1e-9) {
+                    best = power;
+                    bestMembers = swapped;
+                    improved = true;
+                }
+            }
+        }
+        for (let i = 0; i < bestSupports.length; i++) {
+            for (let j = i + 1; j < bestSupports.length; j++) {
+                const swapped = [...bestSupports];
+                [swapped[i], swapped[j]] = [swapped[j], swapped[i]];
+                const power = powerOf(bestMembers, swapped);
+                if (power > best + 1e-9) {
+                    best = power;
+                    bestSupports = swapped;
+                    improved = true;
+                }
+            }
+        }
+        if (!improved) break;
+    }
+
+    if (supportPool?.length) {
+        for (let round = 0; round < 4; round++) {
+            let improved = false;
+            for (let i = 0; i < bestSupports.length; i++) {
+                for (const card of supportPool) {
+                    if (bestSupports.some(s => s.cardId === card.cardId)) continue;
+                    const swapped = [...bestSupports];
+                    swapped[i] = card;
+                    const power = powerOf(bestMembers, swapped);
+                    if (power > best + 1e-9) {
+                        best = power;
+                        bestSupports = swapped;
+                        improved = true;
+                    }
+                }
+            }
+            if (!improved) break;
+        }
+    }
+
+    return { members: bestMembers, supports: bestSupports, power: best };
 }

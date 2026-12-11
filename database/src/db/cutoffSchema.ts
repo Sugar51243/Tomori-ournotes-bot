@@ -1,6 +1,6 @@
 import { RowDataPacket } from 'mysql2/promise';
 import { config } from '../config';
-import { logger, describeError } from '../logger';
+import { logger } from '../logger';
 import { execute, query, ensureBotDatabase, isValidDatabaseName } from './mysql';
 
 /**
@@ -85,15 +85,5 @@ export async function ensureCutoffSchema(): Promise<void> {
         logger('schema', 'migrated: added cutoff_samples.origin');
     } catch {
         /* 列已存在 */
-    }
-}
-
-/** 供启动流程使用: 失败只记日志, 不阻塞服务(请求时会以 DB 错误如实反馈) */
-export async function ensureCutoffSchemaSafe(): Promise<void> {
-    try {
-        await ensureCutoffSchema();
-        logger('schema', 'cutoff schema ready (2 tables)');
-    } catch (e) {
-        logger('schema', `cutoff schema init failed (将在请求时重试): ${describeError(e)}`, 'warn');
     }
 }

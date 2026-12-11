@@ -6,6 +6,7 @@ import { http } from '../http';
 import { chainRequestJSONWithOrigin } from '../sources/chain';
 import { UpstreamCrashedError } from '../sources/chain';
 import type { ChainFailure } from '../sources/chain';
+import { playerSiteUrl } from '../endpoints';
 import { Server } from '../../features/types/Server';
 import { PlayerProfile, PlayerNotFoundError, PlayerUnavailableError, PlayerSource } from '../../features/types/Player';
 
@@ -83,7 +84,7 @@ async function fetchFromGateway(server: Server, profileId: string): Promise<Play
 }
 
 async function fetchFromSite(server: Server, profileId: string): Promise<PlayerProfile> {
-    const url = `${config.moenotesSiteBase}/api/players/${server}/${encodeURIComponent(profileId)}`;
+    const url = playerSiteUrl(server, profileId);
     // 走数据源回退链(角色 site); retries 0: 查号要快速给结果, 不重试
     const { data, origin } = await chainRequestJSONWithOrigin<unknown>(url, {
         headers: { Accept: 'application/json' },

@@ -1,6 +1,6 @@
 /**
  * 车站(房间号共享): 字段与语义对齐 tsugu 的 Room(backend/src/types/Room.ts)。
- * 差别: tsugu 只存进程内存(重启即丢、上限 100 条), 本服务存 MongoDB, 用 TTL 索引自动清理。
+ * 差别: tsugu 只存进程内存(重启即丢、上限 100 条), 本服务存数据库 API(底层 MongoDB, TTL 索引自动清理)。
  */
 export interface StationDoc {
     /** 房间号(唯一键; 同号重复提交 = 刷新) */

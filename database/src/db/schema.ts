@@ -164,6 +164,8 @@ const DDL: string[] = [
         title       VARCHAR(120)    NOT NULL,
         song_title  VARCHAR(200)    NOT NULL DEFAULT '',
         song_artist VARCHAR(120)    NOT NULL DEFAULT '',
+        -- 作者自己填的难度等级数字（像官谱的 Lv.25）；NULL = 没填
+        display_level SMALLINT UNSIGNED NULL,
         description TEXT            NULL,
         chart_data  MEDIUMTEXT      NOT NULL,
         note_count  INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -246,6 +248,7 @@ const DDL: string[] = [
         deleted_at     DATETIME(3)     NULL,
         PRIMARY KEY (id),
         -- 同一用户对同一帐号重复导入走覆盖(且能复活软删的行); game_uid 可空, MySQL 唯一键允许多个 NULL
+        -- 改服务器撞上这条键时走合并(同一个 game_uid 只可能属于一个服), 见 repos/accounts.updateVisibility
         UNIQUE KEY uk_user_uid (user_id, game_uid, server),
         KEY idx_user (user_id, deleted_at),
         -- bot 侧按玩家 ID 查账号包(不带 user_id), 所以这里也要个索引
@@ -316,6 +319,8 @@ async function migrate(): Promise<void> {
     await ensureColumn('web_charts', 'origin', "origin ENUM('official','standalone') NOT NULL DEFAULT 'official'");
     await ensureColumn('web_charts', 'song_artist', "song_artist VARCHAR(120) NOT NULL DEFAULT ''");
     await ensureColumn('web_charts', 'cover_file', 'cover_file VARCHAR(80) NULL');
+    // 作者自己填的难度等级数字（像官谱的 Lv.25）：NULL = 没填，展示与 Sonolus rating 都按 0
+    await ensureColumn('web_charts', 'display_level', 'display_level SMALLINT UNSIGNED NULL');
 }
 
 async function ensureColumn(table: string, column: string, definition: string): Promise<void> {

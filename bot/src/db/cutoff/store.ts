@@ -125,7 +125,7 @@ function sortSeries(series: CutoffSeries[]): CutoffSeries[] {
     return series;
 }
 
-/** 当前是否**真的**持久化(MySQL 或 SQLite 后端; 内存兜底为 false); 出图据此标注 */
+/** 当前是否**真的**持久化(数据库 API 或 SQLite 后端; 内存兜底为 false); 出图据此标注 */
 export function cutoffPersistent(): boolean {
     return runtime ? runtime.persistent() : true;
 }

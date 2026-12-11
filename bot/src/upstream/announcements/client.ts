@@ -1,6 +1,6 @@
-import { config } from '../../config';
 import { ttl } from '../../config/ttl';
 import { cachedFetch } from '../cachedFetch';
+import { announcementUrl, announcementsUrl } from '../endpoints';
 import { Server } from '../../features/types/Server';
 import { Announcement } from '../../features/types/Announcement';
 
@@ -8,10 +8,6 @@ import { Announcement } from '../../features/types/Announcement';
  * 公告客户端(rankd 公开接口, 无鉴权)。
  * 列表带 ETag, 用 cachedFetch 的 revalidate 走 304 重验证 —— 这也是变更检测的基础。
  */
-
-function base(server: Server): string {
-    return `${config.gameApiBase}/api/v1/${server}`;
-}
 
 function parseList(buf: Buffer): Announcement[] {
     try {
@@ -34,7 +30,7 @@ export interface AnnouncementListResult {
  * @param force 变更检测(轮询)传 true —— 跳过 TTL 直接走 ETag 条件请求, 否则读不到变化
  */
 export async function listAnnouncements(server: Server, opts: { force?: boolean } = {}): Promise<AnnouncementListResult> {
-    const res = await cachedFetch(`${base(server)}/announcements`, {
+    const res = await cachedFetch(announcementsUrl(server), {
         key: `announcements/${server}/list.json`,
         ttlS: ttl.announcementTtlS,
         allowStale: true,
@@ -51,7 +47,7 @@ export async function listAnnouncements(server: Server, opts: { force?: boolean 
  *              之前的旧正文当成新公告推出去
  */
 export async function getAnnouncement(server: Server, id: string, opts: { force?: boolean } = {}): Promise<Announcement | undefined> {
-    const res = await cachedFetch(`${base(server)}/announcements/${encodeURIComponent(id)}`, {
+    const res = await cachedFetch(announcementUrl(server, id), {
         key: `announcements/${server}/detail_${id}.json`,
         ttlS: ttl.announcementTtlS,
         allowStale: true,

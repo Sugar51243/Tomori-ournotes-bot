@@ -16,7 +16,7 @@ import { loadAccountPackage } from './accountPackageData';
  * **不允许回退**。tsugu 文档把 playerId 声明为 number, 而本项目交友接口用纯数字字符串 ——
  * 这里两者都接受, 内部统一转成十进制字符串再拼 URL。
  *
- * 不传 playerId 时用**默认绑定**的账号（见 playerBind.ts）。
+ * 不传 playerId 时用**默认绑定**的账号（见 playerBind.ts）；带 index 时取绑定列表里的第 N 条。
  *
  * 数据组合（上游档案 × 网页账号包）:
  *   上游有 + 有账号包 → 档案图(名片只出当前那一张) + 账号包图(完成状态/道具/理论队伍)
@@ -28,8 +28,10 @@ import { loadAccountPackage } from './accountPackageData';
 export interface PlayerQuery {
     /** 玩家 ID, 数字与纯数字字符串都接受; 省略 = 用默认绑定 */
     playerId?: string | number;
-    /** 绑定用户（QQ 号; 不传 playerId 时用它取默认绑定） */
+    /** 绑定用户（QQ 号; 不传 playerId 时用它取绑定记录） */
     userId?: string;
+    /** 绑定列表序号（1 起, 与 /playerBind/list 的行号一致）; 不传 playerId 时可选, 省略 = 默认绑定那条 */
+    index?: number | string;
     compress?: boolean;
     displayedServerList?: unknown;
 }

@@ -197,22 +197,6 @@ export async function eventServerRows(eventId: number, servers: Server[]): Promi
     return rows;
 }
 
-/** 卡片跨服查询时, 先按「角色卡 -> 支援卡」的既有顺序找第一个存在的服 */
-export async function firstServerHavingCard(
-    cardId: number,
-    kind: Exclude<CardKind, 'auto'>,
-    servers: Server[]
-): Promise<Server | undefined> {
-    for (const server of servers) {
-        const store = storeFor(server);
-        const hit = kind === 'support'
-            ? await store.supportCardById(cardId).catch(() => undefined)
-            : await store.cardById(cardId).catch(() => undefined);
-        if (hit) return server;
-    }
-    return undefined;
-}
-
 /** 歌曲: 回退链上第一个收录该曲的服(主体渲染源) */
 export async function firstServerHavingSong(songId: number, servers: Server[]): Promise<Server | undefined> {
     for (const server of servers) {

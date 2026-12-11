@@ -1,6 +1,6 @@
 import { EventRow, EventEffectRow, EventPickupCardRow, ChallengeMusicRow } from './MasterData';
 import { EventPhase } from './EventPhase';
-import { regionFor } from '../../db/adapter';
+import { refreshRegion, regionFor } from '../../db/adapter';
 import { parseGameDate } from './Gacha';
 import { eventBackgroundUrl, eventLogoUrl } from '../../upstream/adapter';
 import { attributeName } from './Card';
@@ -13,6 +13,7 @@ type Store = ReturnType<typeof regionFor>["store"];
 export interface EventCardRef {
     kind: 'member' | 'support';
     cardId: number;
+    /** 卡片名(主标题; 不是角色名) */
     name: string;
     /** 素材编号(成员卡即 cardId, 留影用 assetID) */
     assetId: number;
@@ -42,27 +43,67 @@ export interface EventSong {
     musicId: number;
     title: string;
     jacketAssetName: string;
-    /** 是否为本次活动的**新曲**(即 MasterEvent.musicId); 挑战曲复用的老歌为 false */
+    /** 是否为本次活动的**新曲**(即 MasterEvent.musicId); 挑战曲/试炼曲复用的老歌为 false */
     isNew: boolean;
+    /** 是否为试炼曲(MasterTryMusic)。试炼活动没有挑战曲，曲池来自这张表 */
+    isTrial?: boolean;
 }
 
 /**
  * 活动种类名(出图时标在相关曲目右侧)。
- * 实测上游目前只观测到 1 = 挑战演出; 别的种类还没出现过, 所以只列已知的,
- * 未知种类不标 —— 宁可少标也不要标错。
+ * 2026-12 起观测到 2 = 试炼演出(新活动模式)；未知种类不标 —— 宁可少标也不要标错。
  */
 export const EVENT_TYPE_LABELS: Record<number, string> = {
-    1: '挑战live'
+    1: '挑战live',
+    2: '试炼live'
 };
+
+/** 试炼活动的事件种类 id(与 MasterEvent.eventType 对齐) */
+export const TRIAL_EVENT_TYPE = 2;
+
+/** 一条试炼任务(已换成可展示文本) */
+export interface EventTrialMission {
+    id: number;
+    /** 层内序号 1..8 */
+    tryType: number;
+    /** 条件文本(占位符已替换) */
+    text: string;
+    /** 表格用的紧凑条件值（如 `≥100,000` / `GOOD以下 ≤100次` / `FULL COMBO`） */
+    valueText: string;
+    /** 表格用的紧凑奖励文本（如 `1,500pt + ×1,500`） */
+    rewardText: string;
+    /** 附注: 限定难度 / 限定乐团 / 仅试炼曲 / 禁止助战等 */
+    tags: string[];
+    /** 该任务给的活动点数 */
+    eventPoints: number;
+    /** 奖励条目 */
+    rewards: EventRewardItem[];
+}
+
+/** 试炼的一层: 8 项任务 + 通关奖励 */
+export interface EventTrialLevel {
+    level: number;
+    /** 是否为 EX 层(本活动为 11..15) */
+    isEx: boolean;
+    missions: EventTrialMission[];
+    /** 清完该层给的东西 */
+    rewards: EventRewardItem[];
+}
+
+/** 试炼曲总分奖励的一档 */
+export interface EventTrialScoreReward {
+    totalScore: number;
+    rewards: EventRewardItem[];
+}
 
 /** 活动类型 id → 展示名 */
 export function eventTypeLabel(eventType: number): string {
     return EVENT_TYPE_LABELS[eventType] ?? '';
 }
 
-/** 奖励条目(道具 / 角色卡 / 支援卡) */
+/** 奖励条目(道具 / 角色卡 / 支援卡 / 其它未识别资源) */
 export interface EventRewardItem {
-    kind: 'item' | 'member' | 'support';
+    kind: 'item' | 'member' | 'support' | 'other';
     id: number;
     name: string;
     /** 道具图标的 imagePath(卡片为空) */
@@ -135,6 +176,14 @@ export class Event {
     /** 挑战演出报酬(同结构, 数据来自 MasterChallengeLive* 两张表) */
     challengeRewards: EventLiveRewardRow[] = [];
 
+    // ---- 试炼活动(2026-12 新增, eventType = 2) ----
+    /** 试炼任务，按层分组（15 层 × 8 项）；非试炼活动为空 */
+    trialLevels: EventTrialLevel[] = [];
+    /** 试炼曲总分奖励（三首试炼曲的总分门槛）；非试炼活动为空 */
+    trialScoreRewards: EventTrialScoreReward[] = [];
+    /** 试炼曲 id 列表（MasterTryMusic）；非试炼活动为空 */
+    trialSongIds: number[] = [];
+
     /** 模糊搜索维度: 本活动涉及到的乐队 / 角色 / 卡片属性 */
     bonusBandIds: number[] = [];
     bonusCharacterIds: number[] = [];
@@ -152,6 +201,10 @@ export class Event {
     }
 
     async init(): Promise<void> {
+        // 活动相关入口（组卡活动收益、榜线、推荐曲）不经过 search 那些会顺手刷新主数据的路径，
+        // 长命进程里就可能拿着旧版本的表：新活动查不到、加成条件行为空。这里先校核一次版本；
+        // 版本没变时只是一次内存比较（manifest 自带 TTL），失败也**不拦**着用旧表出结果。
+        await refreshRegion(this.server).catch(() => undefined);
         const { store, t } = regionFor(this.server);
         this.row = await store.eventById(this.eventId);
         if (!this.row) return;
@@ -171,6 +224,13 @@ export class Event {
         await this.loadBonus(store, t);
         await this.loadEventCards(store, t);
         await this.loadRewards(store, t);
+        // 试炼数据只在试炼活动上加载；缺表/缺数据静默跳过，不影响活动本体
+        if (this.isTrial()) await this.loadTrial(store, t);
+    }
+
+    /** 是否试炼活动（新活动模式，没有挑战曲、有试炼曲与试炼任务） */
+    isTrial(): boolean {
+        return Number(this.eventType) === TRIAL_EVENT_TYPE;
     }
 
     // ---- 各段数据: 缺表/缺数据一律静默跳过, 不影响活动本体 ----
@@ -191,16 +251,34 @@ export class Event {
      */
     private async loadSongs(store: Store, t: TextFn): Promise<void> {
         const seen = new Set<number>();
-        const add = async (musicId: number, isNew: boolean): Promise<void> => {
+        const add = async (musicId: number, isNew: boolean, isTrial = false): Promise<void> => {
             if (!musicId || seen.has(musicId)) return;
             const music = await store.songById(musicId);
             if (!music) return;
             seen.add(musicId);
-            this.songs.push({ musicId, title: await t(music.titleTextID), jacketAssetName: music.jacketAssetName, isNew });
+            this.songs.push({
+                musicId,
+                title: await t(music.titleTextID),
+                jacketAssetName: music.jacketAssetName,
+                isNew,
+                ...(isTrial ? { isTrial: true } : {})
+            });
         };
 
         const newMusicId = Number(this.row?.musicId ?? 0);
         if (newMusicId) await add(newMusicId, true);
+
+        // 试炼活动没有挑战曲，曲池 = MasterTryMusic（三首试炼曲，含活动新曲时去重）。
+        // 活动新曲同时是试炼曲时先去重了，这里回填 isTrial 角标。
+        if (this.isTrial()) {
+            const tried = await store.trialMusicByEvent(this.eventId).catch(() => []);
+            for (const row of tried) {
+                const musicId = Number(row.liveMusicId);
+                const existing = this.songs.find(s => s.musicId === musicId);
+                if (existing) existing.isTrial = true;
+                else await add(musicId, false, true);
+            }
+        }
 
         const challenges = await store.challengeMusicByEvent(this.eventId).catch(() => []);
         for (const row of challenges.sort((a, b) => Number(a.id) - Number(b.id))) {
@@ -321,6 +399,120 @@ export class Event {
         await this.loadMilestones(store, t);
     }
 
+    /**
+     * 试炼数据(MasterTry* 四张表):
+     * - 试炼曲(MasterTryMusic) → trialSongIds(相关曲目已由 loadSongs 加进 songs)
+     * - 试炼任务(MasterTryMission) → 按层分组; 条件文本是 MasterText 模板，占位符在这里替换
+     * - 层通关奖励(MasterTryLevelReward) / 试炼曲总分奖励(MasterTryMusicTotalScoreReward)
+     *
+     * 注意两套 reward id 空间：任务奖励走 MasterMissionReward，层/总分奖励走 MasterReward
+     * （见下方说明）；查不到的奖励条目不进表。
+     */
+    private async loadTrial(store: Store, t: TextFn): Promise<void> {
+        const [music, missions, levelRewards, scoreRewards] = await Promise.all([
+            store.trialMusicByEvent(this.eventId).catch(() => []),
+            store.trialMissionsByEvent(this.eventId).catch(() => []),
+            store.trialLevelRewardsByEvent(this.eventId).catch(() => []),
+            store.trialMusicScoreRewardsByEvent(this.eventId).catch(() => [])
+        ]);
+        this.trialSongIds = music.map(r => Number(r.liveMusicId)).filter(id => id > 0);
+        if (!missions.length && !levelRewards.length && !scoreRewards.length) return;
+
+        // ⚠ 两套 reward id 空间：
+        // - 任务奖励(MasterTryMission.missionRewardIds) → MasterMissionReward
+        // - 层奖励/总分奖励(MasterTryLevelReward.rewardIds / MasterTryMusicTotalScoreReward.rewardIds) → MasterReward
+        const missionRewardIds = [
+            ...new Set(missions.flatMap(m => (m.missionRewardIds ?? []).map(Number)).filter(Number.isFinite))
+        ];
+        const eventRewardIds = [
+            ...new Set([
+                ...levelRewards.flatMap(r => (r.rewardIds ?? []).map(Number)),
+                ...scoreRewards.flatMap(r => (r.rewardIds ?? []).map(Number))
+            ].filter(Number.isFinite))
+        ];
+        const missionRewardMap = await store.missionRewardsByIds(missionRewardIds);
+        const eventRewardMap = await store.rewardsByIds(eventRewardIds);
+        const resolved = new Map<string, EventRewardItem | undefined>();
+        const resolve = async (key: string, row: { resourceType: number; resourceId: number; resourceCount: number } | undefined) => {
+            if (resolved.has(key)) return resolved.get(key);
+            const item = row
+                ? await this.resolveReward(store, t, row.resourceType, row.resourceId, row.resourceCount, true)
+                : undefined;
+            resolved.set(key, item);
+            return item;
+        };
+        const missionRewardsOf = async (ids: number[] | undefined): Promise<EventRewardItem[]> => {
+            const out: EventRewardItem[] = [];
+            for (const id of ids ?? []) {
+                const item = await resolve(`m:${id}`, missionRewardMap.get(Number(id)));
+                if (item) out.push(item);
+            }
+            return out;
+        };
+        const eventRewardsOf = async (ids: number[] | undefined): Promise<EventRewardItem[]> => {
+            const out: EventRewardItem[] = [];
+            for (const id of ids ?? []) {
+                const item = await resolve(`r:${id}`, eventRewardMap.get(Number(id)));
+                if (item) out.push(item);
+            }
+            return out;
+        };
+
+        // 层奖励按 level 建索引；任务按 level 分组
+        const levelRewardById = new Map(levelRewards.map(r => [Number(r.level), r]));
+        const grouped = new Map<number, Array<{ mission: typeof missions[number]; text: string; tags: string[] }>>();
+        for (const mission of missions) {
+            const level = Number(mission.level);
+            const text = renderMissionText(await t(mission.descriptionTextId), mission);
+            const tags: string[] = [];
+            // EX 标记在层头上，不在每条任务里重复
+            if (mission.isTryMusicOnly) tags.push('仅试炼曲');
+            if (mission.isAssistDisallowed) tags.push('禁止助战');
+            if (mission.useMusicDifficulty) tags.push(DIFFICULTY_LABELS[Number(mission.musicDifficulty)] ?? `难度 ${mission.musicDifficulty}`);
+            if (Number(mission.musicLevel) > 0) tags.push(`Lv.${mission.musicLevel}`);
+            if (Number(mission.bandId) > 0) {
+                const band = await store.bandById(Number(mission.bandId));
+                if (band) tags.push(await t(band.nameTextID));
+            }
+            const list = grouped.get(level) ?? [];
+            list.push({ mission, text, tags });
+            grouped.set(level, list);
+        }
+
+        this.trialLevels = [];
+        for (const [level, list] of [...grouped.entries()].sort((a, b) => a[0] - b[0])) {
+            const missionsOf: EventTrialMission[] = [];
+            for (const entry of list.sort((a, b) => Number(a.mission.tryType) - Number(b.mission.tryType))) {
+                const eventPoints = Number(entry.mission.rewardEventPoint) || 0;
+                const rewards = await missionRewardsOf(entry.mission.missionRewardIds);
+                missionsOf.push({
+                    id: Number(entry.mission.id),
+                    tryType: Number(entry.mission.tryType),
+                    text: entry.text,
+                    valueText: missionValueText(entry.mission),
+                    rewardText: missionRewardText(eventPoints, rewards),
+                    tags: entry.tags,
+                    eventPoints,
+                    rewards
+                });
+            }
+            this.trialLevels.push({
+                level,
+                isEx: list.some(x => x.mission.isEx),
+                missions: missionsOf,
+                rewards: await eventRewardsOf(levelRewardById.get(level)?.rewardIds)
+            });
+        }
+
+        this.trialScoreRewards = [];
+        for (const row of scoreRewards) {
+            this.trialScoreRewards.push({
+                totalScore: Number(row.totalScore) || 0,
+                rewards: await eventRewardsOf(row.rewardIds)
+            });
+        }
+    }
+
     /** 把「每 rank 的多条道具」并成一行; 点数取自另一张表 */
     private async buildRewardRows(
         store: Store,
@@ -380,16 +572,21 @@ export class Event {
         t: TextFn,
         resourceType: number,
         resourceId: number,
-        count: number
+        count: number,
+        /** 试炼奖励用: 未知资源类型也保留一条「资源 17-153」的占位，不静默吞掉 */
+        allowOther = false
     ): Promise<EventRewardItem | undefined> {
         if (resourceType === 2 || resourceType === 3) {
             const ref = await resolveCard(this.server, resourceType, resourceId, t);
             return ref ? { kind: ref.kind, id: ref.cardId, name: ref.name, imagePath: '', count } : undefined;
         }
-        if (resourceType !== 1) return undefined;
-        const item = await store.itemById(resourceId);
-        if (!item) return undefined;
-        return { kind: 'item', id: item.id, name: await t(item.nameTextId), imagePath: item.imagePath, count };
+        if (resourceType === 1) {
+            const item = await store.itemById(resourceId);
+            if (!item) return undefined;
+            return { kind: 'item', id: item.id, name: await t(item.nameTextId), imagePath: item.imagePath, count };
+        }
+        if (!allowOther || !resourceType) return undefined;
+        return { kind: 'other', id: resourceId, name: `资源 ${resourceType}-${resourceId}`, imagePath: '', count };
     }
 
     // ---- 展示 ----
@@ -428,7 +625,11 @@ export class Event {
     typeLabel(): string {
         const r = this.row;
         if (!r) return '未知种类';
+        // 活动种类优先（主数据 eventType）：试炼活动所有排名都是关的，只用排名开关拼会变成「无排名」。
+        // 种类之后仍拼上排名开关 —— 挑战活动保留「乐曲排名 · 乐曲总排名」这类信息。
         const parts: string[] = [];
+        const type = eventTypeLabel(Number(r.eventType));
+        if (type) parts.push(type);
         if (!r.isRankingDisabled) parts.push('综合排名');
         if (!r.isMusicRankingDisabled) parts.push('乐曲排名');
         if (!r.isTotalMusicRankingDisabled) parts.push('乐曲总排名');
@@ -464,6 +665,53 @@ export class Event {
     }
 }
 
+/** 任务条件里的难度名（与 MasterTryMission.musicDifficulty 的 0..3 对齐） */
+const DIFFICULTY_LABELS = ['EASY', 'NORMAL', 'HARD', 'EXPERT'] as const;
+
+/**
+ * 判定名表：MasterTryMission.notesJudgement 是「X 判定以下」里的 X。
+ * 只有 3 / 4 在本次活动的数据里出现过（分别对应 GREAT / GOOD）。
+ */
+const JUDGEMENT_LABELS: Record<number, string> = { 1: 'JUST', 2: 'PERFECT', 3: 'GREAT', 4: 'GOOD', 5: 'BAD', 6: 'MISS' };
+
+/**
+ * 把 MasterTryMission 的条件模板换成可展示文本。
+ * 模板来自 MasterText（已按区域语言取好），占位符只剩这几个：
+ * `{AchievementCount}` / `{NotesJudgement}`；未知占位符一律清掉，别把 `{...}` 原样画到图上。
+ */
+function renderMissionText(template: string, mission: { achievementCount: number; notesJudgement: number }): string {
+    return template
+        .replace(/\{AchievementCount\}/g, Number(mission.achievementCount).toLocaleString('en-US'))
+        .replace(/\{NotesJudgement\}/g, JUDGEMENT_LABELS[Number(mission.notesJudgement)] ?? '')
+        .replace(/\{[^}]*\}/g, '')
+        .trim();
+}
+
+/**
+ * 表格里的紧凑条件值。同系列任务只有数值不同，所以列头写条件类型、单元格只放阈值，
+ * 15 层 × 8 项压成一张 15 行的表（不再逐条重复整句条件文本）。
+ */
+function missionValueText(mission: { missionType: number; achievementCount: number; notesJudgement: number }): string {
+    const value = Number(mission.achievementCount).toLocaleString('en-US');
+    if (Number(mission.missionType) === 77) return 'FULL COMBO';
+    if (Number(mission.missionType) === 157) {
+        const judgement = JUDGEMENT_LABELS[Number(mission.notesJudgement)] ?? '';
+        return `${judgement}以下 ≤${value}`;
+    }
+    return `≥${value}`;
+}
+
+/** 表格里的紧凑奖励文本：活动点数 + 道具数量（多个奖励只列第一个，其余以 +N 表示） */
+function missionRewardText(eventPoints: number, rewards: EventRewardItem[]): string {
+    const parts: string[] = [];
+    if (eventPoints) parts.push(`${eventPoints.toLocaleString('en-US')}pt`);
+    if (rewards.length) {
+        parts.push(`×${rewards[0].count.toLocaleString('en-US')}`);
+        if (rewards.length > 1) parts.push(`+${rewards.length - 1}`);
+    }
+    return parts.join(' + ');
+}
+
 /**
  * 里程碑奖励的筛选: 只保留这几类。
  * 判断依据用**道具图标的路径**而不是 id 区间 —— id 会随版本变动, 图标分类稳定:
@@ -480,15 +728,19 @@ function isWantedReward(item: EventRewardItem): boolean {
         || p.startsWith('Item/prism/');
 }
 
-/** 按资源类型取出成员卡/留影的展示信息 */
+/**
+ * 按资源类型取出成员卡/留影的展示信息。
+ * 卡片名口径: 成员卡在 subtitleTextID, 支援卡在 descriptionTextID(SupportSubtitle_*)；
+ * 两表的 nameTextID 都是**角色名**, 不能当卡名用。
+ */
 async function resolveCard(server: Server, resourceType: number, resourceId: number, t: TextFn): Promise<EventCardRef | undefined> {
     const { store } = regionFor(server);
     if (resourceType === 3) {
         const card = await store.supportCardById(resourceId);
         if (!card) return undefined;
-        return { kind: 'support', cardId: card.id, name: await t(card.nameTextID), assetId: card.assetID };
+        return { kind: 'support', cardId: card.id, name: await t(card.descriptionTextID), assetId: card.assetID };
     }
     const card = await store.cardById(resourceId);
     if (!card) return undefined;
-    return { kind: 'member', cardId: card.id, name: await t(card.nameTextID), assetId: card.assetID };
+    return { kind: 'member', cardId: card.id, name: await t(card.subtitleTextID), assetId: card.assetID };
 }

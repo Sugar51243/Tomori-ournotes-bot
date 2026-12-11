@@ -2,6 +2,7 @@ import { addBinding, getDefaultBinding, listBindings, removeBinding, setDefaultB
 import type { BindingLookup } from '../../db/adapter';
 import type { BindingDoc } from '../types/Binding';
 import { redeemBindCode, WebPlatformError, webPlatformConfigured } from '../../webPlatform/client';
+import { webSiteHint } from '../../webPlatform/site';
 import { Server, pickServer, serverProfile } from '../types/Server';
 
 /**
@@ -25,7 +26,7 @@ export interface BindQuery {
     displayedServerList?: unknown;
 }
 
-const DB_DISABLED_TEXT = '错误: 服务器未启用数据库（绑定功能需要 ENABLE_DB 与可用的 MongoDB）';
+const DB_DISABLED_TEXT = '错误: 绑定功能暂不可用（未启用数据库）';
 
 function userIdOf(query: BindQuery): string {
     return String(query.userId ?? '').trim().slice(0, 32);
@@ -41,21 +42,19 @@ function displayServer(server: string): string {
 export async function commandBind(query: BindQuery): Promise<Array<Buffer | string>> {
     const userId = userIdOf(query);
     if (!userId) return ['错误: 缺少 userId'];
-    if (!webPlatformConfigured()) return ['错误: 未对接网页平台（在 bot 配置 WEB_PLATFORM_TOKEN，并与网页的 WEB_BOT_TOKEN 一致）'];
+    if (!webPlatformConfigured()) return ['错误: 绑定暂不可用（网页平台未对接）'];
 
     const code = String(query.code ?? '').trim().toUpperCase();
     if (!/^[A-Z0-9]{8}$/.test(code)) {
-        return ['错误: 绑定码格式不对（8 位字母数字）。到网页「我的账号」里给账号包生成绑定码后发过来'];
+        return [`错误: 绑定码格式不对（8 位字母数字）。到${webSiteHint()}的「我的账号」生成绑定码后再发`];
     }
 
     let identity;
     try {
         identity = await redeemBindCode(code);
     } catch (e) {
-        if (e instanceof WebPlatformError) {
-            const hint = e.kind === 'unavailable' ? '（稍后重试；也可能是网页平台没在运行）' : '';
-            return [`错误: ${e.message}${hint}`];
-        }
+        // e.message 已是一句人话（含「稍后再试」之类的建议, 见 webPlatform/client.ts 的 classify）
+        if (e instanceof WebPlatformError) return [`错误: ${e.message}`];
         throw e;
     }
 
@@ -71,7 +70,7 @@ export async function commandBind(query: BindQuery): Promise<Array<Buffer | stri
     const name = identity.label || identity.playerName || '未命名';
     return [
         `绑定成功: ${name}（${displayServer(identity.server)} · ID ${identity.playerId}）\n` +
-        `查玩家 / b25 / 组卡 / 查名片 不传 ID 时默认用它；多个账号用 /playerBind/list 查看、/playerBind/use 切换默认。\n` +
+        `玩家状态 / 发名片 / b25 / 组卡 不传 ID 时默认用它（玩家状态 <顺位> 查第 N 个绑定）；多个账号用 /playerBind/list 查看、/playerBind/use 切换默认。\n` +
         `注意: 群里的展示按你在网页上的公开开关来（隐藏的类别不显示，绑定本人也一样）。`
     ];
 }
@@ -83,7 +82,7 @@ export async function commandBindList(query: BindQuery): Promise<Array<Buffer | 
     const docs = await listBindings(userId);
     if (docs === undefined) return [DB_DISABLED_TEXT];
     if (!docs.length) {
-        return ['还没有绑定任何游戏账号。到网页「我的账号」给账号包填好玩家 ID、生成绑定码，然后发「/playerBind/bind 绑定码」'];
+        return [`还没有绑定游戏账号。到${webSiteHint()}的「我的账号」生成绑定码，再发「/playerBind/bind 绑定码」`];
     }
     const lines = docs.map((d, i) =>
         `${i + 1}. ${d.isDefault ? '★ ' : ''}${d.label || d.playerId} · ${displayServer(d.server)} · ID ${d.playerId}`);
@@ -97,7 +96,7 @@ export async function commandBindList(query: BindQuery): Promise<Array<Buffer | 
 async function resolveTarget(userId: string, query: BindQuery): Promise<{ doc: BindingDoc } | { error: string; docs?: BindingDoc[] }> {
     const docs = await listBindings(userId);
     if (docs === undefined) return { error: DB_DISABLED_TEXT };
-    if (!docs.length) return { error: '错误: 还没有绑定任何账号（先用 /playerBind/bind 兑换绑定码）' };
+    if (!docs.length) return { error: `错误: 还没有绑定账号（到${webSiteHint()}的「我的账号」生成绑定码）` };
 
     const playerId = String(query.playerId ?? '').trim();
     if (/^\d{1,15}$/.test(playerId)) {
@@ -121,7 +120,7 @@ export async function commandUnbind(query: BindQuery): Promise<Array<Buffer | st
     return [`已解绑: ${target.doc.label || target.doc.playerId}（${displayServer(target.doc.server)}）`];
 }
 
-/** 切换默认账号（不传 ID 的查玩家/b25/组卡/查名片 用它） */
+/** 切换默认账号（不传 ID 的玩家状态/发名片/b25/组卡 用它） */
 export async function commandUse(query: BindQuery): Promise<Array<Buffer | string>> {
     const userId = userIdOf(query);
     if (!userId) return ['错误: 缺少 userId'];
@@ -133,10 +132,30 @@ export async function commandUse(query: BindQuery): Promise<Array<Buffer | strin
     return [`默认账号已切换为: ${target.doc.label || target.doc.playerId}（${displayServer(target.doc.server)} · ID ${target.doc.playerId}）`];
 }
 
+/** 没绑定账号时的引导（含网址, 所以现算而不是模块级常量） */
+function noBindingText(): string {
+    return `错误: 还没绑定账号。到${webSiteHint()}的「我的账号」生成绑定码后发「/playerBind/bind 绑定码」，或直接带上 playerId 查询`;
+}
+
+/** 绑定记录 → 解析结果: 服务器优先用绑定里记的, 记的服不认识时才退回请求里的 */
+function fromBindingDoc(doc: BindingDoc, query: BindQuery): { status: 'ok'; playerId: string; server: Server; fromBinding: boolean } {
+    const server = (['tw', 'jp', 'kr', 'en'] as const).includes(doc.server as Server)
+        ? doc.server as Server
+        : pickServer(query);
+    return { status: 'ok', playerId: doc.playerId, server, fromBinding: true };
+}
+
+/** index 是否真的给了（缺省与空串算没给；0 算给了, 由下面的范围校验报错） */
+function hasIndex(raw: unknown): boolean {
+    if (raw === undefined || raw === null) return false;
+    return String(raw).trim() !== '';
+}
+
 /**
- * 命令入口（查玩家/b25/组卡/查名片）共用的「解析玩家」:
+ * 命令入口（查玩家/玩家状态/b25/组卡/查名片）共用的「解析玩家」:
  * - 显式给 playerId: 直接用（服务器按输入/默认服）;
- * - 不给: 取默认绑定（服务器优先用绑定里记的）; 没有绑定则报错文案（引导去绑定）。
+ * - 不给但给了 index: 取绑定列表里的第 N 条（1 起, 与 /playerBind/list 的行号一致）;
+ * - 都不给: 取默认绑定（服务器优先用绑定里记的）; 没有绑定则报错文案（引导去绑定）。
  */
 export async function resolvePlayerTarget(
     query: BindQuery
@@ -149,13 +168,21 @@ export async function resolvePlayerTarget(
 
     const userId = userIdOf(query);
     if (!userId) return { status: 'error', message: '错误: 缺少 playerId（或 userId + 先绑定账号）' };
+
+    if (hasIndex(query.index)) {
+        const index = Number(query.index);
+        if (!Number.isInteger(index) || index < 1) return { status: 'error', message: '错误: 序号要是不小于 1 的整数' };
+        const docs = await listBindings(userId);
+        if (docs === undefined) return { status: 'error', message: DB_DISABLED_TEXT };
+        if (!docs.length) return { status: 'error', message: noBindingText() };
+        if (index > docs.length) {
+            return { status: 'error', message: `错误: 没有第 ${index} 个绑定（共绑定 ${docs.length} 个, 序号 1~${docs.length}; 用 /playerBind/list 查看）` };
+        }
+        return fromBindingDoc(docs[index - 1], query);
+    }
+
     const lookup: BindingLookup = await getDefaultBinding(userId);
     if (lookup.status === 'db_disabled') return { status: 'error', message: DB_DISABLED_TEXT };
-    if (!lookup.doc) {
-        return { status: 'error', message: '错误: 还没绑定账号。到网页「我的账号」生成绑定码后发「/playerBind/bind 绑定码」，或直接带上 playerId 查询' };
-    }
-    const server = (['tw', 'jp', 'kr', 'en'] as const).includes(lookup.doc.server as Server)
-        ? lookup.doc.server as Server
-        : pickServer(query);
-    return { status: 'ok', playerId: lookup.doc.playerId, server, fromBinding: true };
+    if (!lookup.doc) return { status: 'error', message: noBindingText() };
+    return fromBindingDoc(lookup.doc, query);
 }

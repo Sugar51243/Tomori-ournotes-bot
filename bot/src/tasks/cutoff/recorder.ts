@@ -160,11 +160,3 @@ export function startCutoffRecorder(): void {
     timer = setInterval(() => void tick(), intervalMs);
     timer.unref?.();
 }
-
-/** 停止榜线常驻采样定时器(测试/退出用) */
-export function stopCutoffRecorder(): void {
-    if (timer) {
-        clearInterval(timer);
-        timer = undefined;
-    }
-}

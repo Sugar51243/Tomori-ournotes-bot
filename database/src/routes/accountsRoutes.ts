@@ -1,4 +1,4 @@
-import { reqStr, optStr, rawStr, reqInt, reqEnum, optBool, optIntOrNull } from '../http/validate';
+import { reqStr, optStr, rawStr, reqInt, reqEnum, optBool, optInt, optIntOrNull } from '../http/validate';
 import { normalizeServer, type Server } from '../constants';
 import { AppError } from '../http/errors';
 import type { OpTable } from './opRouter';
@@ -40,6 +40,7 @@ export const accountsOps: OpTable = {
             packageId: rawStr(p, 'packageId', { max: 64 }),
             playerName: rawStr(p, 'playerName', { max: 64 }),
             masterVersion,
+            tgwCardRank: optInt(p, 'tgwCardRank', { min: 1, max: 21 }),
             stats: p.stats,
             cards: p.cards ?? null,
             items: p.items ?? null,
@@ -60,7 +61,20 @@ export const accountsOps: OpTable = {
         // playerId: 显式 null = 清空; 缺省 = 不动
         if (p.playerId === null) fields.playerId = null;
         else if (p.playerId !== undefined) fields.playerId = reqStr(p, 'playerId', { max: 15 });
-        await repo.updateVisibility(reqInt(p, 'id', { min: 1 }), fields);
+        // merged: 改服务器时若同账号在同服已有另一条记录, 那条会被合并掉; 调用方据此提示用户
+        const { merged } = await repo.updateVisibility(reqInt(p, 'id', { min: 1 }), fields);
+        return { ok: true, merged };
+    },
+
+    updateData: async p => {
+        const id = reqInt(p, 'id', { min: 1 });
+        if (p.stats === undefined) throw AppError.validation('缺少字段 stats');
+        await repo.updateData(id, {
+            stats: p.stats,
+            cards: p.cards === undefined ? undefined : p.cards ?? null,
+            items: p.items === undefined ? undefined : p.items ?? null,
+            playerName: p.playerName === undefined ? undefined : rawStr(p, 'playerName', { max: 64 }),
+        });
         return { ok: true };
     },
 

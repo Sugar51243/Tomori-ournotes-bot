@@ -18,7 +18,7 @@ export interface BindingDoc {
     server: string;
     /** 网页上给这条账号包的备注名（绑定列表展示用） */
     label?: string;
-    /** 默认账号: 不带 ID 的查玩家/b25/组卡/查名片 用它; 同一用户至多一条为 true */
+    /** 默认账号: 不带 ID 的玩家状态/发名片/b25/组卡 用它; 同一用户至多一条为 true */
     isDefault: boolean;
     createdAt: Date;
     updatedAt: Date;

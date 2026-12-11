@@ -1,0 +1,36 @@
+{
+    "name": "tomori-web-server",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Tomori偷摸零平台 —— 后端服务(独立进程)",
+    "main": "dist/index.js",
+    "engines": {
+        "node": ">=20"
+    },
+    "scripts": {
+        "dev": "tsx watch src/index.ts",
+        "build": "tsc",
+        "start": "node dist/index.js",
+        "typecheck": "tsc --noEmit",
+        "sonolus:report": "tsx src/sonolus/report.ts",
+        "sonolus:coverage": "tsx scripts/sonolus-coverage.ts",
+        "sonolus:check-assets": "tsx scripts/sonolus-assets-check.ts",
+        "sonolus:use-engine": "tsx scripts/use-engine.ts",
+        "sonolus:build-engine": "tsx scripts/build-engine.ts"
+    },
+    "dependencies": {
+        "@sonolus/core": "^7.15.4",
+        "@wasm-audio-decoders/flac": "^0.2.11",
+        "dotenv": "^16.4.5",
+        "express": "^4.19.2",
+        "jsonwebtoken": "^9.0.3",
+        "sonolus-next-rush-engine": "^2.14.2"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "@types/jsonwebtoken": "^9.0.7",
+        "@types/node": "^22.5.0",
+        "tsx": "^4.19.0",
+        "typescript": "^5.5.4"
+    }
+}

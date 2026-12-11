@@ -73,6 +73,8 @@ export const chartsOps: OpTable = {
         const title = optRawStr(p, 'title', { max: 120 });
         const songTitle = optRawStr(p, 'songTitle', { max: 200 });
         const songArtist = optRawStr(p, 'songArtist', { max: 120 });
+        const difficulty = optRawStr(p, 'difficulty', { max: 16 });
+        const displayLevel = nullableInt(p, 'displayLevel', { min: 0 });
         const description = nullableStr(p, 'description', 65535);
         const chartData = optRawStr(p, 'chartData');
         const noteCount = nullableInt(p, 'noteCount', { min: 0 });
@@ -84,6 +86,9 @@ export const chartsOps: OpTable = {
         if (title !== undefined) fields.title = title;
         if (songTitle !== undefined) fields.songTitle = songTitle;
         if (songArtist !== undefined) fields.songArtist = songArtist;
+        if (difficulty !== undefined) fields.difficulty = difficulty;
+        // displayLevel 传 null 就是"清掉等级数字"，null 与"没传"要区分开，所以判的是 undefined
+        if (displayLevel !== undefined) fields.displayLevel = displayLevel;
         if (description !== undefined) fields.description = description;
         if (chartData !== undefined) fields.chartData = chartData;
         if (noteCount !== undefined && noteCount !== null) fields.noteCount = noteCount;

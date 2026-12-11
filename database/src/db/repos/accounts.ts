@@ -1,5 +1,6 @@
 import { RowDataPacket } from 'mysql2/promise';
-import { query, queryOne, execute } from '../mysql';
+import { query, queryOne, execute, withTransaction } from '../mysql';
+import { AppError } from '../../http/errors';
 import type { Server } from '../../constants';
 
 /**
@@ -74,6 +75,8 @@ export interface UpsertInput {
     packageId: string;
     playerName: string;
     masterVersion: string | null;
+    /** 不传 = 保留现有值（新行用默认值 1） */
+    tgwCardRank?: number;
     stats: unknown;
     cards: unknown;
     items: unknown;
@@ -89,10 +92,13 @@ export async function upsert(input: UpsertInput): Promise<{ id: number; created:
         input.packageId,
         input.playerName,
         input.masterVersion,
+        // 插入时 NULL → 默认 1；覆盖时 NULL → 保留已有值（见下面的 COALESCE）
+        input.tgwCardRank ?? null,
         JSON.stringify(input.stats),
         JSON.stringify(input.cards),
         JSON.stringify(input.items),
         JSON.stringify(input.songs),
+        input.tgwCardRank ?? null,
     ];
 
     // game_uid 为 NULL 时唯一键不生效(MySQL 里 NULL != NULL), 所以「无 UID 的包」
@@ -103,13 +109,14 @@ export async function upsert(input: UpsertInput): Promise<{ id: number; created:
     const res = await execute(
         `INSERT INTO web_game_accounts
              (user_id, game_uid, server, package_id, player_name, master_version,
-              stats, cards_data, items_data, songs_data)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              tgw_card_rank, stats, cards_data, items_data, songs_data)
+         VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 1), ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
              id             = LAST_INSERT_ID(id),
              package_id     = VALUES(package_id),
              player_name    = VALUES(player_name),
              master_version = VALUES(master_version),
+             tgw_card_rank  = COALESCE(?, tgw_card_rank),
              stats          = VALUES(stats),
              cards_data     = VALUES(cards_data),
              items_data     = VALUES(items_data),
@@ -122,11 +129,32 @@ export async function upsert(input: UpsertInput): Promise<{ id: number; created:
     return { id: Number(res.insertId), created: res.affectedRows === 1 };
 }
 
-/** 改可见性开关 / 备注名 / 服务器 */
+/** 改服务器时被并入的另一条记录(供调用方提示用户) */
+export interface MergeInfo {
+    /** 被并入的那条记录的备注名(没备注就是空串) */
+    label: string;
+    /** 被并入的那条记录原本在哪个服 */
+    server: Server;
+}
+
+/**
+ * 改可见性开关 / 备注名 / 服务器。
+ *
+ * 不带 server 时就是一条 UPDATE(DeckBuilder 每次计算都会打这条热路径, 不加料)。
+ *
+ * **带 server 时要先合并**: 唯一键是 (user_id, game_uid, server), 而同一个 game_uid
+ * 只可能属于一个服 —— 目标 (user_id, game_uid, 新服) 若已被另一条记录占着, 那条与
+ * 这条其实是同一个账号。以正在改的这条为准: 另一条直接删掉, 本条还空着的设置
+ * (备注 / 玩家 ID / TGW / 可见性) 从它继承过来。少这一步, UPDATE 会撞唯一键、
+ * 报成「数据库不可用」—— 用户遇到的「那条记录改不回原来的服」就是这么来的。
+ *
+ * 注意占位的也可能是**已软删**的行: 软删只是不展示, 不释放唯一键(当初就是为了让
+ * 重导入能复活它)。所以这里也一并清掉 —— 用户既然把它删了, 再把它指回来就是弃用。
+ */
 export async function updateVisibility(
     id: number,
     fields: { showCards?: boolean; showItems?: boolean; showSongs?: boolean; label?: string; server?: Server; tgwCardRank?: number; playerId?: string | null }
-): Promise<void> {
+): Promise<{ merged: MergeInfo | null }> {
     const sets: string[] = [];
     const args: unknown[] = [];
     if (fields.showCards !== undefined) {
@@ -157,7 +185,103 @@ export async function updateVisibility(
         sets.push('player_id = ?');
         args.push(fields.playerId);
     }
-    if (!sets.length) return;
+    if (!sets.length) return { merged: null };
+
+    if (fields.server === undefined) {
+        await execute(`UPDATE web_game_accounts SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
+        return { merged: null };
+    }
+
+    // ---------------- 改服务器: 与占着目标键的那条合并 ----------------
+    const target = fields.server;
+    try {
+        return await withTransaction(async conn => {
+            const [ownRows] = await conn.query<RowDataPacket[]>(
+                `SELECT user_id, game_uid, label, player_id, tgw_card_rank, show_cards, show_items, show_songs
+                 FROM web_game_accounts WHERE id = ? FOR UPDATE`,
+                [id]
+            );
+            const own = ownRows[0];
+            // game_uid 为 NULL 的行不参与唯一键(NULL != NULL), 不可能撞; 不存在的 id 让 UPDATE 自己空转
+            if (!own || own.game_uid === null) {
+                await conn.query(`UPDATE web_game_accounts SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
+                return { merged: null };
+            }
+
+            const [occupants] = await conn.query<RowDataPacket[]>(
+                `SELECT id, server, label, player_id, tgw_card_rank, show_cards, show_items, show_songs
+                 FROM web_game_accounts
+                 WHERE user_id = ? AND game_uid = ? AND server = ? AND id <> ?
+                 ORDER BY id LIMIT 1 FOR UPDATE`,
+                [own.user_id, own.game_uid, target, id]
+            );
+            const occupant = occupants[0];
+            if (!occupant) {
+                await conn.query(`UPDATE web_game_accounts SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
+                return { merged: null };
+            }
+
+            // 本条没设置过的字段才继承; 可见性是隐私开关, 只往保守方向并(任一条关掉就是关掉)
+            const inherit: Array<[set: string, value: unknown]> = [];
+            if (fields.label === undefined && !own.label && occupant.label) inherit.push(['label = ?', occupant.label]);
+            if (fields.playerId === undefined && !own.player_id && occupant.player_id) inherit.push(['player_id = ?', occupant.player_id]);
+            // TGW 的「空」是 1(没订阅/没填), 对方填过更高的就带过来
+            if (fields.tgwCardRank === undefined && Number(own.tgw_card_rank ?? 1) <= 1 && Number(occupant.tgw_card_rank ?? 1) > 1) {
+                inherit.push(['tgw_card_rank = ?', Number(occupant.tgw_card_rank)]);
+            }
+            const visFlags = [
+                ['show_cards', 'showCards'],
+                ['show_items', 'showItems'],
+                ['show_songs', 'showSongs'],
+            ] as const;
+            for (const [column, key] of visFlags) {
+                if (fields[key] === undefined && own[column] && !occupant[column]) inherit.push([`${column} = ?`, 0]);
+            }
+
+            await conn.query('DELETE FROM web_game_accounts WHERE id = ?', [occupant.id]);
+            const allSets = [...sets, ...inherit.map(([set]) => set)];
+            await conn.query(`UPDATE web_game_accounts SET ${allSets.join(', ')} WHERE id = ?`, [
+                ...args,
+                ...inherit.map(([, value]) => value),
+                id,
+            ]);
+            return { merged: { label: String(occupant.label ?? ''), server: occupant.server as Server } };
+        });
+    } catch (e) {
+        // 兜底(并发: 事务之间又插进来一条同键记录)。这是数据冲突, 不是数据库不可用
+        if ((e as { code?: string }).code === 'ER_DUP_ENTRY') {
+            throw AppError.conflict('该账号在目标服务器上已有另一条记录，请刷新页面后重试');
+        }
+        throw e;
+    }
+}
+
+/**
+ * 覆盖明细与汇总（用户在网页编辑器里手改卡库/道具用）。
+ *
+ * 与 updateVisibility 分开是有意的：那边是 DeckBuilder 每次计算都会打的小字段热路径，
+ * 这里是「整块 JSON 重写」。只写显式传入的列 —— songs_data 与三个可见性开关一概不动，
+ * 免得编辑卡库顺手把成绩或隐私开关带没了。updated_at 有 ON UPDATE，自动翻新，
+ * 客户端按 updatedAt 做的缓存（deckDataCache 的 record/<id>/<updatedAt>）随之失效。
+ */
+export async function updateData(
+    id: number,
+    input: { stats: unknown; cards?: unknown; items?: unknown; playerName?: string }
+): Promise<void> {
+    const sets: string[] = ['stats = ?'];
+    const args: unknown[] = [JSON.stringify(input.stats)];
+    if (input.cards !== undefined) {
+        sets.push('cards_data = ?');
+        args.push(input.cards === null ? null : JSON.stringify(input.cards));
+    }
+    if (input.items !== undefined) {
+        sets.push('items_data = ?');
+        args.push(input.items === null ? null : JSON.stringify(input.items));
+    }
+    if (input.playerName !== undefined) {
+        sets.push('player_name = ?');
+        args.push(input.playerName);
+    }
     args.push(id);
     await execute(`UPDATE web_game_accounts SET ${sets.join(', ')} WHERE id = ?`, args);
 }

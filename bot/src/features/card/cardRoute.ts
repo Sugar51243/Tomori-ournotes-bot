@@ -28,6 +28,38 @@ export interface CardQuery {
     cardType?: CardKind;
 }
 
+/** 「全部」关键词（与 fuzzySearch 的 ALL_KEYWORDS 同口径） */
+const CARD_ALL_WORDS = new Set(['all', '全部', '所有', '全体']);
+/** 角色卡/成员卡的说法 */
+const CARD_MEMBER_WORDS = new Set(['角色', '角色卡', '成员卡', '成員卡', 'member', 'mcard', 'membercard']);
+/** 留影卡/支援卡的说法 */
+const CARD_SUPPORT_WORDS = new Set(['留影', '留影卡', '支援卡', 'support', 'scard', 'supportcard', 'snapshot']);
+
+/**
+ * 解析「全部卡片」查询：`all` / `角色 all` / `留影 all`。
+ *
+ * 返回 `undefined` = 不是 all 查询（继续走普通模糊搜索）；
+ * 返回 `auto` = 全部（角色卡 + 留影卡），`member` / `support` = 只列其中一类。
+ * 其它未知词与 all 同时出现时不抢答（交给普通搜索），避免把「all 某某」误当全部。
+ */
+function parseAllCardQuery(text: string): CardKind | undefined {
+    const tokens = text.trim().split(/\s+/).filter(Boolean);
+    if (!tokens.some(t => CARD_ALL_WORDS.has(t.toLowerCase()))) return undefined;
+    let member = false;
+    let support = false;
+    for (const token of tokens) {
+        const t = token.toLowerCase();
+        if (CARD_ALL_WORDS.has(t)) continue;
+        if (CARD_MEMBER_WORDS.has(t)) member = true;
+        else if (CARD_SUPPORT_WORDS.has(t)) support = true;
+        else return undefined;
+    }
+    if (member && support) return 'auto';
+    if (member) return 'member';
+    if (support) return 'support';
+    return 'auto';
+}
+
 /** 查卡入口: ID 直查(先成员卡后支援卡)/ 文本模糊(多命中列表图, 唯一命中详情图) */
 export async function commandCard(servers: Server[], query: CardQuery): Promise<Array<Buffer | string>> {
     const { input, compress = false, cardType = 'auto' } = query;
@@ -47,6 +79,20 @@ export async function commandCard(servers: Server[], query: CardQuery): Promise<
             return drawCardDetail(card, rows, compress);
         }
         return ['错误: 该卡不存在'];
+    }
+
+    // 「全部」查询：all / 角色 all / 留影 all
+    if (typeof input === 'string') {
+        const allKind = parseAllCardQuery(input);
+        if (allKind !== undefined) {
+            // 固定种类的入口（/searchMemberCard / /searchSupportCard）仍按入口种类出；
+            // 整合入口（auto）才听文本里的「角色 / 留影」。
+            const effectiveKind: CardKind = cardType === 'auto' ? allKind : cardType;
+            const bodyServer = servers[0];
+            const allCards = await searchCards(bodyServer, {}, effectiveKind);
+            if (allCards.length === 0) return ['错误: 没有搜索到符合条件的卡牌'];
+            return finishSearchDraw(bodyServer, allCards, compress);
+        }
     }
 
     if (typeof input !== 'string') {

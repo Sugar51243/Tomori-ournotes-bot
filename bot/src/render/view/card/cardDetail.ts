@@ -73,8 +73,9 @@ function powerText(value: number, member: boolean): string {
 function buildRows(card: AnyCard): [string, string][] {
     if (isMemberCard(card)) {
         return [
-            ['角色', card.characterName || '-'],
-            ['副标题', card.subtitle || '-'],
+            // 卡片名是主标题, 角色名(上游 nameTextID)是副标题
+            ['标题', card.cardName || '-'],
+            ['角色名称', card.characterName || '-'],
             ['综合力', powerText(card.totalPower(), true)],
             ['演出', powerText(card.performancePowerMax, true)],
             ['技巧', powerText(card.technicPowerMax, true)],
@@ -85,7 +86,9 @@ function buildRows(card: AnyCard): [string, string][] {
         ];
     }
     return [
-        ['角色', card.characterNames.join('、') || '-'],
+        // 卡片名是主标题, 角色名(上游 nameTextID)是副标题
+        ['标题', card.cardName || '-'],
+        ['角色名称', card.characterName || '-'],
         ['综合力', powerText(card.totalPower(), false)],
         ['演出', powerText(card.performancePowerMax, false)],
         ['技巧', powerText(card.technicPowerMax, false)],
@@ -140,7 +143,7 @@ export async function drawCardDetail(card: AnyCard, rows: ServerRow[], compress:
     measure.font = `24px ${CJK}`;
     const nameLines = wrapTextLines(measure, card.cardName, infoWidth, 2);
     measure.font = `14px ${CJK}`;
-    const descLines = !member && card.description ? wrapTextLines(measure, card.description, infoWidth, 4) : [];
+    const descLines = !member && card.diary ? wrapTextLines(measure, card.diary, infoWidth, 4) : [];
     const infoHeight = 36 + nameLines.length * 30 + 4 + infoRows.length * 22
         + (descLines.length ? 6 + descLines.length * 19 : 0);
 

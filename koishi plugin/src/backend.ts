@@ -61,7 +61,7 @@ function describeError(error: unknown): string {
 }
 
 /**
- * 向后端发一次请求（默认 POST；只有 /health 用 GET）。
+ * 向后端发一次请求（POST —— 后端的查询端点都是 POST）。
  *
  * 按 backendURL → backupURLs 的顺序重试，但**只在传输层失败时重试**：
  * 一旦拿到了 HTTP 响应（哪怕是 500）就立刻返回，
@@ -72,10 +72,8 @@ export async function callBackend(
   config: Config,
   endpoint: string,
   body: Record<string, unknown> = {},
-  method: 'post' | 'get' = 'post',
 ): Promise<BackendCall> {
   const targets = [config.backendURL, ...config.backupURLs].filter(Boolean)
-  const verb = method === 'get' ? 'GET' : 'POST'
   let lastFailure = ''
 
   for (let index = 0; index < targets.length; index++) {
@@ -97,22 +95,20 @@ export async function callBackend(
        * status < 400 时不抛错，不接管的话 4xx/5xx 的响应体就取不到了。
        */
       const requestConfig: Record<string, unknown> = {
-        method: method === 'get' ? 'GET' : 'POST',
+        method: 'POST',
+        data: body,
         timeout: config.requestTimeout,
         validateStatus: () => true,
       }
-      // GET 不能带 body，否则 fetch 直接抛
-      // 「Request with GET/HEAD method cannot have body」
-      if (method !== 'get') requestConfig.data = body
 
       const response = await ctx.http(url, requestConfig) as unknown as { status: number, data: unknown }
 
       // 每次请求记一行：排查「用户说没反应」时，这条日志能直接指出打的是哪个端点、后端怎么答的
-      logger(ctx, 'info', `${verb} ${endpoint} → ${response.status}（${Date.now() - startedAt}ms）`)
+      logger(ctx, 'info', `POST ${endpoint} → ${response.status}（${Date.now() - startedAt}ms）`)
       return { ok: true, status: response.status, body: response.data, url }
     } catch (error) {
       lastFailure = describeError(error)
-      logger(ctx, 'warn', `${verb} ${endpoint} 连接失败（${target}）：${lastFailure}`)
+      logger(ctx, 'warn', `POST ${endpoint} 连接失败（${target}）：${lastFailure}`)
       if (index + 1 < targets.length) {
         logger(ctx, 'info', `${endpoint} 改用备用地址 ${targets[index + 1]}`)
       }
