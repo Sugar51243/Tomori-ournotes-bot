@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import { config } from '../config';
 import { logger, describeError } from '../logger';
 import { AppError } from '../http/errors';
@@ -21,6 +22,8 @@ interface CacheEntry<T> {
 
 const listCache = new Map<string, CacheEntry<Announcement[]>>();
 const detailCache = new Map<string, CacheEntry<Announcement>>();
+const listInflight = new Map<string, Promise<AnnouncementListResult>>();
+const detailInflight = new Map<string, Promise<Announcement | undefined>>();
 
 function base(server: Server): string {
     return `${config.bdon.apiBase}/api/v1/${server}`;
@@ -55,20 +58,27 @@ export async function listAnnouncements(server: Server, opts: { force?: boolean 
     const fresh = cached && Date.now() - cached.at < config.bdon.cacheS * 1000;
     if (fresh && !opts.force) return { announcements: cached.value, stale: false };
 
-    try {
-        const res = await fetch(`${base(server)}/announcements`, { signal: AbortSignal.timeout(config.bdon.timeoutMs) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.json()) as { announcements?: unknown };
-        const list = Array.isArray(body.announcements)
-            ? body.announcements.map(normalize).filter((a): a is Announcement => !!a)
-            : [];
-        listCache.set(key, { value: list, at: Date.now() });
-        return { announcements: list, stale: false };
-    } catch (e) {
-        logger('bdon', `公告列表拉取失败(${server}): ${describeError(e)}`, 'warn');
-        if (cached) return { announcements: cached.value, stale: true };
-        throw new AppError('UPSTREAM_UNAVAILABLE', '游戏公告服务暂时不可用，请稍后再试');
-    }
+    const inflightKey = `${key}|${opts.force ? 'force' : 'auto'}`;
+    const running = listInflight.get(inflightKey);
+    if (running) return running;
+    const task = (async () => {
+        try {
+            const res = await keepAliveFetch(`${base(server)}/announcements`, { signal: AbortSignal.timeout(config.bdon.timeoutMs) });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const body = (await res.json()) as { announcements?: unknown };
+            const list = Array.isArray(body.announcements)
+                ? body.announcements.map(normalize).filter((a): a is Announcement => !!a)
+                : [];
+            listCache.set(key, { value: list, at: Date.now() });
+            return { announcements: list, stale: false };
+        } catch (e) {
+            logger('bdon', `公告列表拉取失败(${server}): ${describeError(e)}`, 'warn');
+            if (cached) return { announcements: cached.value, stale: true };
+            throw new AppError('UPSTREAM_UNAVAILABLE', '游戏公告服务暂时不可用，请稍后再试');
+        }
+    })().finally(() => listInflight.delete(inflightKey));
+    listInflight.set(inflightKey, task);
+    return task;
 }
 
 export async function getAnnouncement(server: Server, id: string): Promise<Announcement | undefined> {
@@ -76,23 +86,29 @@ export async function getAnnouncement(server: Server, id: string): Promise<Annou
     const cached = detailCache.get(key);
     if (cached && Date.now() - cached.at < config.bdon.cacheS * 1000) return cached.value;
 
-    try {
-        const res = await fetch(`${base(server)}/announcements/${encodeURIComponent(id)}`, {
-            signal: AbortSignal.timeout(config.bdon.timeoutMs),
-        });
-        if (res.status === 404) return undefined;
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.json()) as { announcement?: unknown } | unknown;
-        const raw = (body && typeof body === 'object' && 'announcement' in body)
-            ? (body as { announcement: unknown }).announcement
-            : body;
-        const item = normalize(raw);
-        if (!item) return cached?.value;
-        detailCache.set(key, { value: item, at: Date.now() });
-        return item;
-    } catch (e) {
-        logger('bdon', `公告详情拉取失败(${server}/${id}): ${describeError(e)}`, 'warn');
-        if (cached) return cached.value;
-        throw new AppError('UPSTREAM_UNAVAILABLE', '游戏公告服务暂时不可用，请稍后再试');
-    }
+    const running = detailInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+        try {
+            const res = await keepAliveFetch(`${base(server)}/announcements/${encodeURIComponent(id)}`, {
+                signal: AbortSignal.timeout(config.bdon.timeoutMs),
+            });
+            if (res.status === 404) return undefined;
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const body = (await res.json()) as { announcement?: unknown } | unknown;
+            const raw = (body && typeof body === 'object' && 'announcement' in body)
+                ? (body as { announcement: unknown }).announcement
+                : body;
+            const item = normalize(raw);
+            if (!item) return cached?.value;
+            detailCache.set(key, { value: item, at: Date.now() });
+            return item;
+        } catch (e) {
+            logger('bdon', `公告详情拉取失败(${server}/${id}): ${describeError(e)}`, 'warn');
+            if (cached) return cached.value;
+            throw new AppError('UPSTREAM_UNAVAILABLE', '游戏公告服务暂时不可用，请稍后再试');
+        }
+    })().finally(() => detailInflight.delete(key));
+    detailInflight.set(key, task);
+    return task;
 }

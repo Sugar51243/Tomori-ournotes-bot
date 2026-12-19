@@ -80,7 +80,6 @@ async function loadSong(): Promise<void> {
 }
 
 async function loadChart(): Promise<void> {
-    if (!song.value) return;
     const seq = ++chartSeq;
     chartLoading.value = true;
     chartError.value = null;
@@ -110,12 +109,14 @@ function pickDifficulty(key: ChartDifficulty): void {
 watch(difficulty, () => void loadChart());
 watch(server, () => {
     void router.replace({ query: { ...route.query, server: server.value } });
-    void loadSong().then(loadChart);
+    // 曲目信息与谱面各自独立，并行请求（谱面几百 KB，原先要等曲目回来才开始拉）
+    void loadSong();
+    void loadChart();
 });
 
-onMounted(async () => {
-    await loadSong();
-    await loadChart();
+onMounted(() => {
+    void loadSong();
+    void loadChart();
 });
 
 const bpmText = computed(() => {

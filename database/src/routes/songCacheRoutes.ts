@@ -1,4 +1,4 @@
-import { reqStr, reqInt, reqArr } from '../http/validate';
+import { reqStr, reqInt, reqArr, reqIntArr } from '../http/validate';
 import { normalizeServer } from '../constants';
 import { AppError } from '../http/errors';
 import type { OpTable } from './opRouter';
@@ -10,6 +10,13 @@ export const songCacheOps: OpTable = {
         const server = normalizeServer(reqStr(p, 'server', { max: 16 }));
         if (!server) throw AppError.validation('server 不合法');
         return { title: (await repo.getCachedTitle(reqInt(p, 'songId', { min: 1 }), server)) ?? null };
+    },
+
+    getCachedTitles: async p => {
+        const server = normalizeServer(reqStr(p, 'server', { max: 16 }));
+        if (!server) throw AppError.validation('server 不合法');
+        const ids = reqIntArr(p, 'songIds', { max: 100 });
+        return repo.getCachedTitles(ids, server);
     },
 
     putCachedTitles: async p => {

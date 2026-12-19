@@ -69,23 +69,30 @@ export async function listNotifications(opts: {
     // 未读数把这些行算进去、列表却把它们藏起来 —— 用户看到红点写着 3、列表只有 2 条，
     // 点「一键已读」红点清零却又对不上账。要显示「已删除」，不要把它们筛掉。
     // 因此触发者与帖子/评论一律 LEFT JOIN：INNER JOIN 会让少一行的那条通知整个消失。
-    const items = await query(
-        `SELECT ${LIST_COLUMNS}
-         FROM web_notifications n
-         LEFT JOIN web_users u ON u.id = n.actor_id
-         LEFT JOIN web_forum_posts p ON p.id = n.post_id
-         LEFT JOIN web_forum_comments c ON c.id = n.comment_id
-         WHERE n.user_id = ?
-         ORDER BY n.id DESC
-         LIMIT ? OFFSET ?`,
-        [opts.userId, opts.limit, opts.offset]
-    );
-    const totalRow = await queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM web_notifications WHERE user_id = ?', [opts.userId]);
-    const unreadRow = await queryOne<{ n: number }>(
-        'SELECT COUNT(*) AS n FROM web_notifications WHERE user_id = ? AND is_read = 0',
-        [opts.userId]
-    );
-    return { items, total: Number(totalRow?.n ?? 0), unread: Number(unreadRow?.n ?? 0) };
+    const [items, countRow] = await Promise.all([
+        query(
+            `SELECT ${LIST_COLUMNS}
+             FROM web_notifications n
+             LEFT JOIN web_users u ON u.id = n.actor_id
+             LEFT JOIN web_forum_posts p ON p.id = n.post_id
+             LEFT JOIN web_forum_comments c ON c.id = n.comment_id
+             WHERE n.user_id = ?
+             ORDER BY n.id DESC
+             LIMIT ? OFFSET ?`,
+            [opts.userId, opts.limit, opts.offset]
+        ),
+        // 总数与未读数一次查询拿齐（原来串行两条 COUNT）
+        queryOne<{ n: number | string; unread: number | string | null }>(
+            `SELECT COUNT(*) AS n, COALESCE(SUM(is_read = 0), 0) AS unread
+             FROM web_notifications WHERE user_id = ?`,
+            [opts.userId]
+        ),
+    ]);
+    return {
+        items,
+        total: Number(countRow?.n ?? 0),
+        unread: Number(countRow?.unread ?? 0),
+    };
 }
 
 /** 未读数：顶栏红点就靠它，轮询很频繁，所以单查一次 COUNT 别的都不带 */

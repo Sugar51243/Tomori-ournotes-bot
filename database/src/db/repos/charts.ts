@@ -53,11 +53,13 @@ export async function listPublished(opts: {
         args.push(opts.musicId);
     }
     const whereSql = `WHERE ${where.join(' AND ')}`;
-    const rows = await query(
-        `SELECT ${LIST_COLUMNS} ${LIST_FROM} ${whereSql} ORDER BY ${SORT_SQL[opts.sort]} LIMIT ? OFFSET ?`,
-        [...args, opts.limit, opts.offset]
-    );
-    const totalRow = await queryOne<{ n: number }>(`SELECT COUNT(*) AS n ${LIST_FROM} ${whereSql}`, args);
+    const [rows, totalRow] = await Promise.all([
+        query(
+            `SELECT ${LIST_COLUMNS} ${LIST_FROM} ${whereSql} ORDER BY ${SORT_SQL[opts.sort]} LIMIT ? OFFSET ?`,
+            [...args, opts.limit, opts.offset]
+        ),
+        queryOne<{ n: number }>(`SELECT COUNT(*) AS n ${LIST_FROM} ${whereSql}`, args),
+    ]);
     return { items: rows, total: Number(totalRow?.n ?? 0) };
 }
 
@@ -75,11 +77,13 @@ export async function listByAuthor(opts: {
         args.push(opts.status);
     }
     const whereSql = `WHERE ${where.join(' AND ')}`;
-    const rows = await query(
-        `SELECT ${LIST_COLUMNS} ${LIST_FROM} ${whereSql} ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?`,
-        [...args, opts.limit, opts.offset]
-    );
-    const totalRow = await queryOne<{ n: number }>(`SELECT COUNT(*) AS n ${LIST_FROM} ${whereSql}`, args);
+    const [rows, totalRow] = await Promise.all([
+        query(
+            `SELECT ${LIST_COLUMNS} ${LIST_FROM} ${whereSql} ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?`,
+            [...args, opts.limit, opts.offset]
+        ),
+        queryOne<{ n: number }>(`SELECT COUNT(*) AS n ${LIST_FROM} ${whereSql}`, args),
+    ]);
     return { items: rows, total: Number(totalRow?.n ?? 0) };
 }
 

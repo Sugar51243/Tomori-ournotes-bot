@@ -110,10 +110,30 @@ function colorOf(v: unknown): string | undefined {
     return `rgba(${to255(c.r)}, ${to255(c.g ?? 0)}, ${to255(c.b ?? 0)}, ${(c.a ?? 1).toFixed(2)})`;
 }
 
+const skinCache = new Map<string, { at: number; value: NoteSkinPack | undefined }>();
+const SKIN_CACHE_TTL_MS = 30 * 60 * 1000;
+const SKIN_MISS_TTL_MS = 60 * 1000;
+const SKIN_CACHE_MAX = 128;
+
 /** 取该曲该难度的音符皮肤包；谱面站没带皮肤就返回 undefined */
 export async function getNoteSkinPack(musicId: number, difficulty: string): Promise<NoteSkinPack | undefined> {
     if (!isChartDifficulty(difficulty)) return undefined;
     const diff = difficulty as ChartDifficulty;
+    const cacheKey = `${musicId}|${diff}`;
+    const cached = skinCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < (cached.value ? SKIN_CACHE_TTL_MS : SKIN_MISS_TTL_MS)) return cached.value;
+    const value = await loadNoteSkinPack(musicId, diff);
+    skinCache.delete(cacheKey);
+    skinCache.set(cacheKey, { at: Date.now(), value });
+    while (skinCache.size > SKIN_CACHE_MAX) {
+        const oldest = skinCache.keys().next().value;
+        if (oldest === undefined || oldest === cacheKey) break;
+        skinCache.delete(oldest);
+    }
+    return value;
+}
+
+async function loadNoteSkinPack(musicId: number, diff: ChartDifficulty): Promise<NoteSkinPack | undefined> {
     const manifest = await getChartManifest(musicId, diff);
     const entry = manifest.files?.['livenotes/notes.json'] as { parts?: Array<[string, string, number?]> } | undefined;
     const skinPart = entry?.parts?.find(([name]) => name === 'noteSkin');
@@ -124,7 +144,7 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
         const raw = await fetchChartSiteFile(skinPart[1]);
         json = JSON.parse(raw.body.toString('utf8')) as Record<string, unknown>;
     } catch (e) {
-        logger('noteSkin', `皮肤部件解析失败 ${musicId}/${difficulty}: ${describeError(e)}`, 'warn');
+        logger('noteSkin', `皮肤部件解析失败 ${musicId}/${diff}: ${describeError(e)}`, 'warn');
         return undefined;
     }
 
@@ -156,7 +176,7 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
     if (!first?.texture) return undefined;
     const atlasEntry = manifest.files?.[`livenotes/${first.texture}`] as { asset?: string } | undefined;
     if (!atlasEntry?.asset) {
-        logger('noteSkin', `皮肤图集不在清单里 ${musicId}/${difficulty}: ${first.texture}`, 'warn');
+        logger('noteSkin', `皮肤图集不在清单里 ${musicId}/${diff}: ${first.texture}`, 'warn');
         return undefined;
     }
 

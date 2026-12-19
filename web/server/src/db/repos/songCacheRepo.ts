@@ -12,6 +12,23 @@ export async function getCachedTitle(songId: number, server: Server): Promise<st
     return title ?? undefined;
 }
 
+/** 一次取多首的缓存曲名（找不回的就不在返回的 Map 里；按每次最多 100 个分批） */
+export async function getCachedTitles(songIds: number[], server: Server): Promise<Map<number, string>> {
+    const out = new Map<number, string>();
+    for (let i = 0; i < songIds.length; i += 100) {
+        const chunk = songIds.slice(i, i + 100);
+        if (!chunk.length) continue;
+        const rows = await apiCall<Array<{ songId: number; title: string }>>('songCache', 'getCachedTitles', {
+            songIds: chunk,
+            server,
+        });
+        for (const r of rows) {
+            if (r?.title) out.set(Number(r.songId), r.title);
+        }
+    }
+    return out;
+}
+
 export async function putCachedTitles(server: Server, entries: Array<{ songId: number; title: string }>): Promise<void> {
     if (!entries.length) return;
     await apiCall('songCache', 'putCachedTitles', { server, entries });

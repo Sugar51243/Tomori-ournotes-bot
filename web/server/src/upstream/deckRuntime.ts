@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import crypto from 'node:crypto';
 import { config } from '../config';
 import { logger, describeError } from '../logger';
@@ -73,7 +74,7 @@ function record(v: unknown): v is Record<string, unknown> {
 }
 
 async function fetchText(url: string, timeoutMs: number): Promise<{ status: number; text: string; contentType: string }> {
-    const res = await fetch(url, {
+    const res = await keepAliveFetch(url, {
         signal: AbortSignal.timeout(timeoutMs),
         headers: { Accept: 'application/json', 'User-Agent': 'tomori-web/deck' },
         redirect: 'error',
@@ -131,7 +132,38 @@ function readReplayRef(value: unknown, label: string): ReplayRef {
  * 解析一条数据线的运行时描述。每次请求都回源读 build.json 与 manifest（文件很小），不做服务端缓存 ——
  * 「拉取的数据必须会过期」：客户端拿到后也只在当前页面会话内保留并有 TTL。
  */
-export async function resolveDeckRuntime(server: Server): Promise<DeckRuntimeDescriptor> {
+const resolveInflight = new Map<string, Promise<DeckRuntimeDescriptor>>();
+/**
+ * 解析结果只做很短（30 秒）的进程内缓存：build.json → manifest 是两次串行上游请求，
+ * 每次打开精确组卡都要付一次；30 秒内同一服复用，既不至于让新发布拖着不生效，
+ * 也符合「客户端 no-store + 会话内 TTL」的时效口径（这里不是跨会话缓存）。
+ */
+const RUNTIME_TTL_MS = 30_000;
+const runtimeCache = new Map<Server, { at: number; value: DeckRuntimeDescriptor }>();
+
+export function resolveDeckRuntime(server: Server): Promise<DeckRuntimeDescriptor> {
+    const cached = runtimeCache.get(server);
+    if (cached && Date.now() - cached.at < RUNTIME_TTL_MS) return Promise.resolve(cached.value);
+    const key = `${server}|${deckLineOf(server)}`;
+    const running = resolveInflight.get(key);
+    if (running) return running;
+    const task = resolveDeckRuntimeUncached(server)
+        .then(value => {
+            runtimeCache.delete(server);
+            runtimeCache.set(server, { at: Date.now(), value });
+            while (runtimeCache.size > 8) {
+                const oldest = runtimeCache.keys().next().value;
+                if (oldest === undefined || oldest === server) break;
+                runtimeCache.delete(oldest);
+            }
+            return value;
+        })
+        .finally(() => resolveInflight.delete(key));
+    resolveInflight.set(key, task);
+    return task;
+}
+
+async function resolveDeckRuntimeUncached(server: Server): Promise<DeckRuntimeDescriptor> {
     const line = deckLineOf(server);
     const site = siteOf(line);
     const timeout = config.deck.timeoutMs;
@@ -172,7 +204,7 @@ export async function resolveDeckRuntime(server: Server): Promise<DeckRuntimeDes
 
     let manifestBuf: Buffer;
     try {
-        const res = await fetch(manifestUrl, {
+        const res = await keepAliveFetch(manifestUrl, {
             signal: AbortSignal.timeout(timeout),
             headers: { Accept: 'application/json', 'User-Agent': 'tomori-web/deck' },
             redirect: 'error',
@@ -290,7 +322,18 @@ function putFileCache(key: string, body: Buffer, sha256: string): void {
  * 代理一条数据线数据目录内的相对文件。`path` 先做路径字节校验，再拼到站点基址上确认没有跨站/越界。
  * 只允许工作目录内的路径；返回原始字节，由 Worker 端再做一次 SHA-256 与大小校验。
  */
-export async function fetchDeckFile(line: DeckLine, path: string, expected?: { sha256?: string | null; bytes?: number | null }): Promise<DeckFileResult> {
+const fileInflight = new Map<string, Promise<DeckFileResult>>();
+
+export function fetchDeckFile(line: DeckLine, path: string, expected?: { sha256?: string | null; bytes?: number | null }): Promise<DeckFileResult> {
+    const inflightKey = `${line}|${path}|${expected?.sha256 ?? ''}|${expected?.bytes ?? ''}`;
+    const running = fileInflight.get(inflightKey);
+    if (running) return running;
+    const task = fetchDeckFileUncached(line, path, expected).finally(() => fileInflight.delete(inflightKey));
+    fileInflight.set(inflightKey, task);
+    return task;
+}
+
+async function fetchDeckFileUncached(line: DeckLine, path: string, expected?: { sha256?: string | null; bytes?: number | null }): Promise<DeckFileResult> {
     if (!path || path.length > 512 || path.includes('\\') || path.includes('..') || path.startsWith('/') || /[^A-Za-z0-9._/\-]/.test(path)) {
         throw AppError.validation('文件路径不合法');
     }
@@ -317,7 +360,7 @@ export async function fetchDeckFile(line: DeckLine, path: string, expected?: { s
 
     let res: Response;
     try {
-        res = await fetch(target.href, {
+        res = await keepAliveFetch(target.href, {
             signal: AbortSignal.timeout(Math.max(config.deck.timeoutMs, 30000)),
             headers: { 'User-Agent': 'tomori-web/deck' },
             redirect: 'error',

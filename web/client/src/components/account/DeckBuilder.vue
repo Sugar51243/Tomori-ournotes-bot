@@ -417,8 +417,11 @@ watch(result, value => {
 onMounted(async () => {
     ensureDeckHistoryLoaded();
     await loadRecords();
-    if (selectedId.value) await loadEventContext();
-    warmUp();
+    if (selectedId.value) {
+        // 主数据/效率表/卡库的后台预热不用等活动上下文（那一步要问 bot，可能慢好几秒）
+        warmUp();
+        await loadEventContext();
+    }
 });
 
 async function onRecordChange(): Promise<void> {

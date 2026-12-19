@@ -71,16 +71,15 @@ export async function listPosts(opts: {
     }
     const clause = `WHERE ${where.join(' AND ')}`;
 
-    const rows = await query(
-        `SELECT ${LIST_COLUMNS} ${LIST_JOINS} ${clause}
-         ORDER BY p.is_pinned DESC, ${SORT_SQL[opts.sort]}
-         LIMIT ? OFFSET ?`,
-        [viewer, ...filterArgs, opts.limit, opts.offset]
-    );
-    const totalRow = await queryOne<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM web_forum_posts p ${clause}`,
-        filterArgs
-    );
+    const [rows, totalRow] = await Promise.all([
+        query(
+            `SELECT ${LIST_COLUMNS} ${LIST_JOINS} ${clause}
+             ORDER BY p.is_pinned DESC, ${SORT_SQL[opts.sort]}
+             LIMIT ? OFFSET ?`,
+            [viewer, ...filterArgs, opts.limit, opts.offset]
+        ),
+        queryOne<{ n: number }>(`SELECT COUNT(*) AS n FROM web_forum_posts p ${clause}`, filterArgs),
+    ]);
     return { items: rows, total: Number(totalRow?.n ?? 0) };
 }
 
@@ -193,17 +192,19 @@ export async function listPostsByAuthor(opts: {
     limit: number;
     viewerId?: number;
 }): Promise<{ items: RowDataPacket[]; total: number }> {
-    const rows = await query(
-        `SELECT ${LIST_COLUMNS} ${LIST_JOINS}
-         WHERE p.status = 1 AND p.author_id = ?
-         ORDER BY p.created_at DESC
-         LIMIT ? OFFSET ?`,
-        [opts.viewerId ?? 0, opts.authorId, opts.limit, opts.offset]
-    );
-    const totalRow = await queryOne<{ n: number }>(
-        'SELECT COUNT(*) AS n FROM web_forum_posts WHERE status = 1 AND author_id = ?',
-        [opts.authorId]
-    );
+    const [rows, totalRow] = await Promise.all([
+        query(
+            `SELECT ${LIST_COLUMNS} ${LIST_JOINS}
+             WHERE p.status = 1 AND p.author_id = ?
+             ORDER BY p.created_at DESC
+             LIMIT ? OFFSET ?`,
+            [opts.viewerId ?? 0, opts.authorId, opts.limit, opts.offset]
+        ),
+        queryOne<{ n: number }>(
+            'SELECT COUNT(*) AS n FROM web_forum_posts WHERE status = 1 AND author_id = ?',
+            [opts.authorId]
+        ),
+    ]);
     return { items: rows, total: Number(totalRow?.n ?? 0) };
 }
 
@@ -220,11 +221,10 @@ export async function countUserActivity(userId: number): Promise<{ posts: number
 
 /** 管理后台的跨板块列表(不过滤板块, 但要能筛出已被删的) */
 export async function listPostsForAdmin(opts: { offset: number; limit: number }): Promise<{ items: RowDataPacket[]; total: number }> {
-    const rows = await query(
-        `SELECT ${LIST_COLUMNS} ${LIST_JOINS} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
-        [0, opts.limit, opts.offset]
-    );
-    const totalRow = await queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM web_forum_posts');
+    const [rows, totalRow] = await Promise.all([
+        query(`SELECT ${LIST_COLUMNS} ${LIST_JOINS} ORDER BY p.id DESC LIMIT ? OFFSET ?`, [0, opts.limit, opts.offset]),
+        queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM web_forum_posts'),
+    ]);
     return { items: rows, total: Number(totalRow?.n ?? 0) };
 }
 

@@ -1,5 +1,4 @@
 import express, { Router } from 'express';
-import { gzipSync } from 'node:zlib';
 import { h } from '../http/errorHandler';
 import { AppError } from '../http/errors';
 import { ok } from '../utils/response';
@@ -11,8 +10,9 @@ import { BUNDLE_FORMAT, masterBundle, masterBundleResponse } from '../upstream/m
 import { haneokaRelease } from '../upstream/haneokaRelease';
 import { ALL_DIFFICULTIES, liveScoreKitResponse } from '../upstream/liveScoreKit';
 import { fetchDeckFile, resolveDeckRuntime } from '../upstream/deckRuntime';
-import { getDeckMasterOverlay } from '../upstream/deckMaster';
-import { getDeckChartOverlay, parseScoreIdList } from '../upstream/deckCharts';
+import { getDeckMasterOverlayResponse } from '../upstream/deckMaster';
+import { getDeckChartOverlayResponse, parseScoreIdList } from '../upstream/deckCharts';
+import { buildCompressedPayload, sendCompressedPayload, type CompressedPayload } from '../http/precompressed';
 import { isDeckLine } from '../upstream/deckLine';
 import { callBot } from '../upstream/botClient';
 import { computeStats, parseUpload } from '../services/gameAccountService';
@@ -168,19 +168,20 @@ gameAccountRouter.get(
     })
 );
 
-/** deck 文件 gzip 结果缓存（按内容哈希；最多留几份，避免每次请求都重新压 4MB JSON） */
-const deckFileGzipCache = new Map<string, Buffer>();
-function deckFileGzip(sha256: string, body: Buffer): Buffer {
-    const hit = deckFileGzipCache.get(sha256);
+/** deck 文件压缩结果缓存（按内容 SHA；异步压缩，最多留几份） */
+const deckFilePayloadCache = new Map<string, Promise<CompressedPayload>>();
+function deckFileCompressed(sha256: string, body: Buffer): Promise<CompressedPayload> {
+    const hit = deckFilePayloadCache.get(sha256);
     if (hit) return hit;
-    const gz = gzipSync(body, { level: 6 });
-    deckFileGzipCache.set(sha256, gz);
-    while (deckFileGzipCache.size > 4) {
-        const oldest = deckFileGzipCache.keys().next().value;
+    const task = buildCompressedPayload(body, { brotli: body.length <= 2 * 1024 * 1024 });
+    deckFilePayloadCache.set(sha256, task);
+    task.catch(() => deckFilePayloadCache.delete(sha256));
+    while (deckFilePayloadCache.size > 4) {
+        const oldest = deckFilePayloadCache.keys().next().value;
         if (oldest === undefined || oldest === sha256) break;
-        deckFileGzipCache.delete(oldest);
+        deckFilePayloadCache.delete(oldest);
     }
-    return gz;
+    return task;
 }
 
 /**
@@ -202,17 +203,16 @@ gameAccountRouter.get(
         const bytes = Number.isSafeInteger(bytesRaw) && bytesRaw > 0 ? bytesRaw : null;
         const file = await fetchDeckFile(line, path, { sha256: sha, bytes });
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Vary', 'Accept-Encoding');
         res.setHeader('X-Content-SHA256', file.sha256);
         const isJson = path.endsWith('.json');
-        res.setHeader('Content-Type', isJson ? 'application/json; charset=utf-8' : 'application/octet-stream');
         // deck-data 是 4MB 的 JSON，原样发出去在慢链路上会把 Worker 初始化拖到超时；
-        // JSON 文本 gzip 后只有约五分之一（~860KB），浏览器 fetch 会自动解压，字节校验仍对得上。
-        if (isJson && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
-            res.setHeader('Content-Encoding', 'gzip');
-            res.send(deckFileGzip(file.sha256, file.body));
+        // JSON 文本压完只有约五分之一，浏览器 fetch 会自动解压，字节校验仍对得上。
+        if (isJson) {
+            const payload = await deckFileCompressed(file.sha256, file.body);
+            sendCompressedPayload(req, res, payload);
             return;
         }
+        res.setHeader('Content-Type', 'application/octet-stream');
         res.send(file.body);
     })
 );
@@ -222,23 +222,16 @@ gameAccountRouter.get(
  *
  * 实时主数据 overlay：把当前 bdon 主数据投影成 nnnotes.deck-data/1 的列式主数据表（带上 1.3.1
  * 新增的 Arena / Try / MissionStage 等表），Worker 合并到上游 deck-data 快照上再用。响应 no-store；
- * 没有全局 compression，手动 gzip（同 master-bundle / live-score-kit 的做法）。
+ * 序列化与压缩结果按主数据版本在进程内复用（见 upstream/deckMaster.ts）。
  */
 gameAccountRouter.get(
     '/deck-master',
     rateLimit(limits.deckMaster),
     h(async (req, res) => {
         const server = normalizeServer(req.query.server) ?? 'tw';
-        const overlay = await getDeckMasterOverlay(server);
+        const payload = await getDeckMasterOverlayResponse(server);
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
-            res.setHeader('Content-Encoding', 'gzip');
-            res.send(gzipSync(JSON.stringify(overlay), { level: 5 }));
-            return;
-        }
-        res.send(JSON.stringify(overlay));
+        sendCompressedPayload(req, res, payload);
     })
 );
 
@@ -255,16 +248,9 @@ gameAccountRouter.get(
         const server = normalizeServer(req.query.server) ?? 'tw';
         const ids = parseScoreIdList(req.query.ids);
         if (!ids.length) throw AppError.validation('ids 不能为空');
-        const overlay = await getDeckChartOverlay(server, ids);
+        const payload = await getDeckChartOverlayResponse(server, ids);
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
-            res.setHeader('Content-Encoding', 'gzip');
-            res.send(gzipSync(JSON.stringify(overlay), { level: 5 }));
-            return;
-        }
-        res.send(JSON.stringify(overlay));
+        sendCompressedPayload(req, res, payload);
     })
 );
 
@@ -277,24 +263,39 @@ gameAccountRouter.get(
  * 谱面模拟数据，所以缓存只按 bot 给的那一份来，不吃 server 参数。
  * 数据变动很少，进程内缓存住即可。
  */
-let chartEfficiencyCache: { at: number; data: unknown } | undefined;
+interface ChartEfficiencyEntry {
+    at: number;
+    payload: CompressedPayload;
+}
+let chartEfficiencyCache: ChartEfficiencyEntry | undefined;
+let chartEfficiencyInflight: Promise<ChartEfficiencyEntry> | undefined;
 const CHART_EFFICIENCY_TTL_MS = 6 * 60 * 60 * 1000;
 
 gameAccountRouter.get(
     '/chart-efficiency',
     rateLimit(limits.gameAccountBundle),
-    h(async (_req, res) => {
+    h(async (req, res) => {
         if (!chartEfficiencyCache || Date.now() - chartEfficiencyCache.at > CHART_EFFICIENCY_TTL_MS) {
-            const result = await callBot('chartEfficiency');
-            if (result.kind === 'domainError') throw AppError.upstream(result.message);
-            if (result.kind !== 'json') throw AppError.upstream('谱面效率数据格式不正确');
-            chartEfficiencyCache = { at: Date.now(), data: result.data };
+            if (!chartEfficiencyInflight) {
+                chartEfficiencyInflight = (async () => {
+                    const result = await callBot('chartEfficiency');
+                    if (result.kind === 'domainError') throw AppError.upstream(result.message);
+                    if (result.kind !== 'json') throw AppError.upstream('谱面效率数据格式不正确');
+                    const payload = await buildCompressedPayload(JSON.stringify({ ok: true, data: result.data }));
+                    const entry: ChartEfficiencyEntry = { at: Date.now(), payload };
+                    chartEfficiencyCache = entry;
+                    return entry;
+                })().finally(() => {
+                    chartEfficiencyInflight = undefined;
+                });
+            }
+            await chartEfficiencyInflight;
         }
         // **明确禁止留存**：这张表有 100KB，给了 max-age 就会被浏览器写进磁盘缓存 ——
         // 那是跨会话的，关掉页面下次打开照样端出旧的，客户端那套「会话内 + TTL」就白做了。
         // 进程内那 6 小时是服务端自己的事（它按上游数据版本失效），不影响这里。
         res.setHeader('Cache-Control', 'no-store');
-        ok(res, chartEfficiencyCache.data);
+        sendCompressedPayload(req, res, chartEfficiencyCache!.payload);
     })
 );
 
@@ -346,17 +347,41 @@ gameAccountRouter.get(
  * 外加组卡器要的两样：活动加成乐队 `bonusBandIds`、活动挑战曲池 `challengeMusicIds`。
  * 没有活动在跑时返回 `{ event: null }` —— 这不是错误，前端据此把活动模式置灰。
  */
+/**
+ * 活动上下文是组卡页每次进入都要的；bot 那边要解析当前活动与报酬表，
+ * 实测一次几百毫秒到几秒。活动切换本来就不频繁，这里只做 30 秒的进程内缓存 +
+ * 并发合并（同一个服同时被多人打开时只问 bot 一次）；客户端仍然 no-store。
+ */
+const EVENT_CONTEXT_TTL_MS = 30_000;
+const eventContextCache = new Map<string, { at: number; data: unknown }>();
+const eventContextInflight = new Map<string, Promise<unknown>>();
+
 gameAccountRouter.get(
     '/event-context',
     rateLimit(limits.query),
     h(async (req, res) => {
         const server = normalizeServer(req.query.server) ?? 'tw';
-        const result = await callBot('eventDeckContext', { displayedServerList: server });
-        if (result.kind === 'domainError') throw AppError.upstream(result.message);
-        if (result.kind !== 'json') throw AppError.upstream('活动数据格式不正确');
+        const hit = eventContextCache.get(server);
+        let data: unknown;
+        if (hit && Date.now() - hit.at < EVENT_CONTEXT_TTL_MS) {
+            data = hit.data;
+        } else {
+            let task = eventContextInflight.get(server);
+            if (!task) {
+                task = (async () => {
+                    const result = await callBot('eventDeckContext', { displayedServerList: server });
+                    if (result.kind === 'domainError') throw AppError.upstream(result.message);
+                    if (result.kind !== 'json') throw AppError.upstream('活动数据格式不正确');
+                    eventContextCache.set(server, { at: Date.now(), data: result.data });
+                    return result.data;
+                })().finally(() => eventContextInflight.delete(server));
+                eventContextInflight.set(server, task);
+            }
+            data = await task;
+        }
         // 这是全站最善变的一份数据（活动一换整份就不同），一律不许留副本
         res.setHeader('Cache-Control', 'no-store');
-        ok(res, result.data);
+        ok(res, data);
     })
 );
 
@@ -366,8 +391,7 @@ gameAccountRouter.get(
     '/mine',
     requireAuth,
     h(async (req, res) => {
-        const rows = await repo.listByUser(req.user!.id);
-        const user = await findById(req.user!.id);
+        const [rows, user] = await Promise.all([repo.listByUser(req.user!.id), findById(req.user!.id)]);
         const bound = boundRecordId(rows, user?.profile ? parseProfileSafe(user.profile) : undefined);
         ok(res, { items: rows.map(repo.toSummary), boundId: bound });
     })

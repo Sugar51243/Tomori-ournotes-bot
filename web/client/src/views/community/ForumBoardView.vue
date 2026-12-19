@@ -42,8 +42,8 @@ const SORTS: Array<{ key: PostSort; label: string }> = [
 ];
 
 async function load(): Promise<void> {
-    if (!boards.data.value) await boards.run();
-    await posts.run();
+    // 板块信息与帖子列表互不依赖，并行请求（以前要等板块回来才拉帖子，多等一整轮往返）
+    await Promise.all([boards.data.value ? Promise.resolve(null) : boards.run(), posts.run()]);
 }
 
 /** 把排序/页码同步到地址栏, 这样分享出去的链接带着当前视图 */

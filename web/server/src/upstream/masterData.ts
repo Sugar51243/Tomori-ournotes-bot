@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config';
@@ -107,7 +108,7 @@ const VERSION_TTL_MS = 10 * 60 * 1000;
 
 async function fetchVersions(timeoutMs = config.bdon.timeoutMs): Promise<Partial<Record<Server, string>>> {
     const url = `${config.metaBase}/current_version.json`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await keepAliveFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = (await res.json()) as { regions?: Record<string, { version?: unknown }> };
     const out: Partial<Record<Server, string>> = {};
@@ -140,12 +141,11 @@ function saveDiskVersions(versions: Partial<Record<Server, string>>): void {
         .catch(e => logger('masterdata', `写版本号缓存失败: ${describeError(e)}`, 'warn'));
 }
 
-async function versionOf(server: Server): Promise<string> {
-    if (!versionCache || Date.now() - versionCache.at > VERSION_TTL_MS) {
-        // 已经有本地兜底（内存或磁盘上的版本号）时只等一小会儿：
-        // 上游不可达时不该让每个请求都卡满整个超时
-        const hasFallback =
-            !!versionCache?.versions || !!(await readDiskVersions()) || !!(await newestCachedDir(server));
+let versionRefreshing: Promise<void> | undefined;
+
+async function refreshVersions(hasFallback: boolean): Promise<void> {
+    if (versionRefreshing) return versionRefreshing;
+    versionRefreshing = (async () => {
         try {
             const versions = await fetchVersions(hasFallback ? Math.min(3000, config.bdon.timeoutMs) : config.bdon.timeoutMs);
             versionCache = { at: Date.now(), versions };
@@ -156,13 +156,27 @@ async function versionOf(server: Server): Promise<string> {
             const fallback = versionCache?.versions ?? (await readDiskVersions());
             if (fallback && Object.keys(fallback).length) {
                 versionCache = { at: Date.now(), versions: fallback };
-                logger('masterdata', `版本号刷新失败，改用${versionCache === undefined ? '' : '本地缓存'}的版本号: ${describeError(e)}`, 'warn');
+                logger('masterdata', `版本号刷新失败，改用本地缓存的版本号: ${describeError(e)}`, 'warn');
             } else {
                 throw new AppError('UPSTREAM_UNAVAILABLE', '游戏数据源暂时不可用，请稍后再试');
             }
         }
+    })().finally(() => {
+        versionRefreshing = undefined;
+    });
+    return versionRefreshing;
+}
+
+async function versionOf(server: Server): Promise<string> {
+    if (!versionCache || Date.now() - versionCache.at > VERSION_TTL_MS) {
+        // 已经有本地兜底（内存或磁盘上的版本号）时只等一小会儿：
+        // 上游不可达时不该让每个请求都卡满整个超时
+        const hasFallback =
+            !!versionCache?.versions || !!(await readDiskVersions()) || !!(await newestCachedDir(server));
+        // 并发请求共用同一次版本刷新，别把上游当鼓敲
+        await refreshVersions(hasFallback);
     }
-    const v = versionCache.versions[server];
+    const v = versionCache!.versions[server];
     if (!v) throw new AppError('UPSTREAM_UNAVAILABLE', `上游没有 ${server} 的版本信息`);
     return v;
 }
@@ -226,7 +240,19 @@ async function newestCachedDir(server: Server): Promise<string | undefined> {
     }
 }
 
+/** 同一张表的并发加载只做一次（冷启动/换版本时多个端点会同时要同一张表） */
+const tableInflight = new Map<string, Promise<Record<string, unknown>[]>>();
+
 async function loadTable(server: Server, table: string): Promise<Record<string, unknown>[]> {
+    const loadingKey = `${server}|${table}`;
+    const running = tableInflight.get(loadingKey);
+    if (running) return running;
+    const task = loadTableUncached(server, table).finally(() => tableInflight.delete(loadingKey));
+    tableInflight.set(loadingKey, task);
+    return task;
+}
+
+async function loadTableUncached(server: Server, table: string): Promise<Record<string, unknown>[]> {
     // 版本号拉不到时别直接失败：本地缓存里有什么就用什么（按目录修改时间挑最新的一份）
     let dir: string | undefined;
     let version: string | undefined;
@@ -265,7 +291,7 @@ async function loadTable(server: Server, table: string): Promise<Record<string, 
     const url = `${config.metaBase}/${SERVER_PROFILE[server].masterPath}/master/${table}.json?v=${encodeURIComponent(version)}`;
     let body: unknown;
     try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(config.bdon.timeoutMs * 3) });
+        const res = await keepAliveFetch(url, { signal: AbortSignal.timeout(config.bdon.timeoutMs * 3) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         body = await res.json();
     } catch (e) {
@@ -325,8 +351,23 @@ function num(v: unknown, fallback = 0): number {
     return Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * 文本查表函数缓存：MasterText 是一万多行的大表，每次 textResolver() 都重建一遍 Map
+ * 是纯浪费。tableCache 里同一份表的数组引用是稳定的，用 WeakMap 跟着它走，
+ * 换版本/清缓存后旧表被 GC，不会泄漏。
+ */
+const lookupCache = new WeakMap<Record<string, unknown>[], Map<Server, (id: unknown) => string>>();
+
 /** 从 MasterText 取某服语言的文本；缺失时按 繁中→日→英 兜底 */
 function textLookup(server: Server, textRows: Record<string, unknown>[]): (id: unknown) => string {
+    let byServer = lookupCache.get(textRows);
+    if (!byServer) {
+        byServer = new Map();
+        lookupCache.set(textRows, byServer);
+    }
+    const cached = byServer.get(server);
+    if (cached) return cached;
+
     const profile = SERVER_PROFILE[server];
     const map = new Map<string, Record<string, unknown>>();
     for (const row of textRows) {
@@ -334,7 +375,7 @@ function textLookup(server: Server, textRows: Record<string, unknown>[]): (id: u
         if (id) map.set(id, row);
     }
     const fields = [profile.textField, ...profile.fallbackFields, 'japanese', 'english'];
-    return (id: unknown) => {
+    const lookup = (id: unknown) => {
         const key = str(id);
         if (!key) return '';
         const row = map.get(key);
@@ -345,6 +386,8 @@ function textLookup(server: Server, textRows: Record<string, unknown>[]): (id: u
         }
         return '';
     };
+    byServer.set(server, lookup);
+    return lookup;
 }
 
 interface SongIndex {
@@ -381,8 +424,11 @@ async function buildSongIndex(server: Server): Promise<SongIndex> {
     }
 
     const bandNames = new Map<number, string>();
+    const bandRowsById = new Map<number, Record<string, unknown>>();
     for (const row of bandRows) {
-        bandNames.set(num(row.id, -1), text(row.nameTextID));
+        const id = num(row.id, -1);
+        bandNames.set(id, text(row.nameTextID));
+        bandRowsById.set(id, row);
     }
 
     const songs: SongSummary[] = [];
@@ -419,7 +465,7 @@ async function buildSongIndex(server: Server): Promise<SongIndex> {
                 ...variants(row.phoneticTextID),
                 ...variants(row.rubyTitleTextID),
                 ...variants(Array.isArray(row.bandNameTextID) ? row.bandNameTextID[0] : row.bandNameTextID),
-                ...bandIds.flatMap(id => variants(bandRows.find(b => num(b.id, -1) === id)?.nameTextID)),
+                ...bandIds.flatMap(id => variants(bandRowsById.get(id)?.nameTextID)),
             ]),
         ].filter(Boolean);
 
@@ -443,22 +489,30 @@ async function buildSongIndex(server: Server): Promise<SongIndex> {
     return { at: Date.now(), songs, byId };
 }
 
+const songIndexInflight = new Map<Server, Promise<SongIndex>>();
+
 async function songIndex(server: Server): Promise<SongIndex> {
     const hit = songIndexCache.get(server);
     if (hit && Date.now() - hit.at < SONG_INDEX_TTL_MS) return hit;
-    try {
-        const built = await buildSongIndex(server);
-        songIndexCache.set(server, built);
-        return built;
-    } catch (e) {
-        // 重建失败（上游抖动）时继续用上一次的索引：歌曲列表本来就不是实时数据
-        if (hit) {
-            logger('masterdata', `歌曲索引重建失败，继续用上次的: ${describeError(e)}`, 'warn');
-            hit.at = Date.now();
-            return hit;
+    const running = songIndexInflight.get(server);
+    if (running) return running;
+    const task = (async () => {
+        try {
+            const built = await buildSongIndex(server);
+            songIndexCache.set(server, built);
+            return built;
+        } catch (e) {
+            // 重建失败（上游抖动）时继续用上一次的索引：歌曲列表本来就不是实时数据
+            if (hit) {
+                logger('masterdata', `歌曲索引重建失败，继续用上次的: ${describeError(e)}`, 'warn');
+                hit.at = Date.now();
+                return hit;
+            }
+            throw e;
         }
-        throw e;
-    }
+    })().finally(() => songIndexInflight.delete(server));
+    songIndexInflight.set(server, task);
+    return task;
 }
 
 /** 该服收录的全部歌曲（按 musicId 逆序，新谱在前） */
@@ -475,13 +529,17 @@ export async function listSongs(server: Server): Promise<SongSummary[]> {
  */
 const TEXT_LANGUAGE_FIELDS = ['japanese', 'english', 'traditionalChinese', 'simplifiedChinese', 'korean'] as const;
 
+const variantsCache = new WeakMap<Record<string, unknown>[], (id: unknown) => string[]>();
+
 function textVariants(textRows: Record<string, unknown>[]): (id: unknown) => string[] {
+    const cached = variantsCache.get(textRows);
+    if (cached) return cached;
     const map = new Map<string, Record<string, unknown>>();
     for (const row of textRows) {
         const id = str(row.id);
         if (id) map.set(id, row);
     }
-    return (id: unknown): string[] => {
+    const lookup = (id: unknown): string[] => {
         const key = str(id);
         const row = key ? map.get(key) : undefined;
         if (!row) return [];
@@ -492,6 +550,8 @@ function textVariants(textRows: Record<string, unknown>[]): (id: unknown) => str
         }
         return out;
     };
+    variantsCache.set(textRows, lookup);
+    return lookup;
 }
 
 export async function getSong(server: Server, musicId: number): Promise<SongSummary | undefined> {

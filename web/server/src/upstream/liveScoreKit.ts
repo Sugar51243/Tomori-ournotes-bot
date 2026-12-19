@@ -291,20 +291,30 @@ async function buildRules(server: Server): Promise<LiveScoreRulesPayload> {
     };
 }
 
+const rulesInflight = new Map<Server, Promise<LiveScoreRulesPayload>>();
+
 export async function getLiveScoreRules(server: Server): Promise<LiveScoreRulesPayload> {
     const key = server;
     const version = await masterVersion(server).catch(() => '');
     const hit = rulesCache.get(key);
     if (hit && hit.rules.v === version && Date.now() - hit.at < RULES_TTL_MS) return hit.rules;
-    const rules = await buildRules(server);
-    rulesCache.set(key, { at: Date.now(), rules });
-    return rules;
+    const running = rulesInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+        const rules = await buildRules(server);
+        rulesCache.set(key, { at: Date.now(), rules });
+        return rules;
+    })().finally(() => rulesInflight.delete(key));
+    rulesInflight.set(key, task);
+    return task;
 }
 
 // ---------------------------------------------------------------- 谱面（裁剪 + 缓存）
 
 const CHART_TTL_MS = 6 * 60 * 60 * 1000;
+const CHART_DATA_CACHE_MAX = 1024;
 const chartDataCache = new Map<string, { at: number; data: LiveChartDataPayload }>();
+const chartDataInflight = new Map<string, Promise<LiveChartDataPayload>>();
 
 function trimChart(raw: RawChart, playLevel: number): LiveChartDataPayload {
     return { skillTimesMs: skillTimesOf(raw), notes: notesForScoring(raw), playLevel };
@@ -376,6 +386,8 @@ export async function loadLiveScoreKit(
     const rules = await getLiveScoreRules(server);
     const levels = await playLevels(server);
     const charts: Record<string, LiveChartDataPayload> = {};
+    // 各（歌 × 难度）并行取数：冷缓存时要逐张拉上游谱面，串行 12 张会等好几秒
+    const tasks: Array<Promise<void>> = [];
     for (const musicId of musicIds) {
         if (!Number.isFinite(musicId) || musicId <= 0) continue;
         for (const difficulty of wanted) {
@@ -385,20 +397,40 @@ export async function loadLiveScoreKit(
             const cacheKey = `${server}|${rules.v}|${key}`;
             const hit = chartDataCache.get(cacheKey);
             if (hit && Date.now() - hit.at < CHART_TTL_MS) {
+                chartDataCache.delete(cacheKey);
+                chartDataCache.set(cacheKey, hit);
                 charts[key] = hit.data;
                 continue;
             }
-            try {
-                const raw = await getChartNotes(musicId, DIFFICULTY_KEYS[difficulty]);
-                const data = trimChart(raw, levels.get(key) ?? 0);
-                chartDataCache.set(cacheKey, { at: Date.now(), data });
-                charts[key] = data;
-            } catch (e) {
-                // 单张失败不影响其它：日志记一笔，调用方看 charts 里缺了谁
-                logger('livescore', `谱面取数失败 ${key}: ${describeError(e)}`, 'warn');
+            let loading = chartDataInflight.get(cacheKey);
+            if (!loading) {
+                loading = (async () => {
+                    const raw = await getChartNotes(musicId, DIFFICULTY_KEYS[difficulty]);
+                    const data = trimChart(raw, levels.get(key) ?? 0);
+                    chartDataCache.delete(cacheKey);
+                    chartDataCache.set(cacheKey, { at: Date.now(), data });
+                    while (chartDataCache.size > CHART_DATA_CACHE_MAX) {
+                        const oldest = chartDataCache.keys().next().value;
+                        if (oldest === undefined || oldest === cacheKey) break;
+                        chartDataCache.delete(oldest);
+                    }
+                    return data;
+                })().finally(() => chartDataInflight.delete(cacheKey));
+                chartDataInflight.set(cacheKey, loading);
             }
+            tasks.push(
+                loading
+                    .then(data => {
+                        charts[key] = data;
+                    })
+                    .catch(e => {
+                        // 单张失败不影响其它：日志记一笔，调用方看 charts 里缺了谁
+                        logger('livescore', `谱面取数失败 ${key}: ${describeError(e)}`, 'warn');
+                    })
+            );
         }
     }
+    await Promise.all(tasks);
     return { v: rules.v, rules, charts };
 }
 
@@ -410,8 +442,17 @@ interface KitResponse {
     gzip: Buffer;
 }
 
-const responseCache = new Map<string, { at: number; value: KitResponse }>();
+interface KitResponseEntry {
+    at: number;
+    value: KitResponse;
+    bytes: number;
+}
+const responseCache = new Map<string, KitResponseEntry>();
+const responseInflight = new Map<string, Promise<KitResponse>>();
 const RESPONSE_TTL_MS = 10 * 60 * 1000;
+const RESPONSE_CACHE_MAX = 32;
+const RESPONSE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+let responseCacheBytes = 0;
 
 /**
  * 路由用的响应体：**统一信封包好再压缩**（与 masterBundleResponse 同款）——
@@ -427,8 +468,32 @@ export async function liveScoreKitResponse(
     const key = `${server}|${[...difficulties].sort((a, b) => a - b).join('.')}|${[...musicIds].sort((a, b) => a - b).join(',')}`;
     const hit = responseCache.get(key);
     if (hit && hit.value.version === payload.v && Date.now() - hit.at < RESPONSE_TTL_MS) return hit.value;
-    const json = JSON.stringify({ ok: true, data: payload });
-    const value: KitResponse = { version: payload.v, json: Buffer.from(json, 'utf8'), gzip: gzipSync(Buffer.from(json, 'utf8')) };
-    responseCache.set(key, { at: Date.now(), value });
-    return value;
+    const running = responseInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+        const json = JSON.stringify({ ok: true, data: payload });
+        const jsonBuf = Buffer.from(json, 'utf8');
+        const value: KitResponse = { version: payload.v, json: jsonBuf, gzip: gzipSync(jsonBuf) };
+        const prev = responseCache.get(key);
+        if (prev) {
+            responseCacheBytes -= prev.bytes;
+            responseCache.delete(key);
+        }
+        const entry: KitResponseEntry = { at: Date.now(), value, bytes: jsonBuf.length };
+        responseCache.set(key, entry);
+        responseCacheBytes += entry.bytes;
+        while (
+            (responseCache.size > RESPONSE_CACHE_MAX || responseCacheBytes > RESPONSE_CACHE_MAX_BYTES) &&
+            responseCache.size > 0
+        ) {
+            const oldest = responseCache.keys().next().value;
+            if (oldest === undefined || oldest === key) break;
+            const dropped = responseCache.get(oldest);
+            if (dropped) responseCacheBytes -= dropped.bytes;
+            responseCache.delete(oldest);
+        }
+        return value;
+    })().finally(() => responseInflight.delete(key));
+    responseInflight.set(key, task);
+    return task;
 }

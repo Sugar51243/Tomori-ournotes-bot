@@ -1,6 +1,7 @@
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { RequestHandler, Response } from 'express';
+import { acceptsGzip } from './negotiate';
 
 const gzipAsync = promisify(gzip);
 
@@ -20,19 +21,6 @@ const COMPRESSIBLE =
     /^(?:text\/|application\/(?:json|javascript|ecmascript|xml|wasm)\b|image\/svg\+xml)/i;
 const MIN_BYTES = 1024;
 
-function acceptsGzip(req: Parameters<RequestHandler>[0]): boolean {
-    const header = String(req.headers['accept-encoding'] ?? '');
-    for (const part of header.split(',')) {
-        const [rawName, ...params] = part.trim().toLowerCase().split(';');
-        if (rawName.trim() !== 'gzip') continue;
-        const q = params.find(p => p.trim().startsWith('q='));
-        if (!q) return true;
-        const value = Number(q.trim().slice(2));
-        if (Number.isFinite(value) && value > 0) return true;
-    }
-    return false;
-}
-
 function appendVary(res: Response): void {
     const cur = res.getHeader('Vary');
     const text = Array.isArray(cur) ? cur.join(', ') : cur ? String(cur) : '';
@@ -42,7 +30,7 @@ function appendVary(res: Response): void {
 
 export function responseGzip(): RequestHandler {
     return (req, res, next) => {
-        if ((req.method !== 'GET' && req.method !== 'HEAD') || !acceptsGzip(req)) return next();
+        if ((req.method !== 'GET' && req.method !== 'HEAD') || !acceptsGzip(req.headers['accept-encoding'])) return next();
 
         const originalSend = res.send.bind(res);
         let awaitingGzip = false;

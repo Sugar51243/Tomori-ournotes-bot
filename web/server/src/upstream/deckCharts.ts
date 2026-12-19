@@ -4,6 +4,7 @@ import { logger, describeError } from '../logger';
 import { loadMasterTable, masterVersion } from './masterData';
 import { getChartNotes, type ChartDifficulty, CHART_DIFFICULTIES } from './chartSource';
 import { deckDataRegionOf, deckLineOf } from './deckLine';
+import { buildCompressedPayload, type CompressedPayload } from '../http/precompressed';
 
 /**
  * 给 ournotes-deck 引擎的**缺失谱面 overlay**。
@@ -42,7 +43,7 @@ export interface DeckChartOverlayPayload {
 }
 
 export const MAX_DECK_CHART_IDS = 200;
-const FETCH_CONCURRENCY = 4;
+const FETCH_CONCURRENCY = 8;
 
 interface LiveScoreNote {
     id?: unknown;
@@ -152,19 +153,70 @@ interface ScoreTarget {
     difficulty: ChartDifficulty;
 }
 
-async function scoreTargets(server: Server): Promise<Map<number, ScoreTarget>> {
-    const rows = await loadMasterTable(server, 'MasterLiveMusic');
-    const out = new Map<number, ScoreTarget>();
-    for (const row of rows) {
-        const musicId = num(row.id, -1);
-        if (musicId < 0) continue;
-        const cols = ['easyID', 'normalID', 'hardID', 'expertID'] as const;
-        cols.forEach((col, index) => {
-            const scoreId = num(row[col], -1);
-            if (scoreId > 0) out.set(scoreId, { musicId, difficulty: CHART_DIFFICULTIES[index]! });
-        });
-    }
-    return out;
+const targetCache = new Map<string, Map<number, ScoreTarget>>();
+const targetInflight = new Map<string, Promise<Map<number, ScoreTarget>>>();
+
+async function scoreTargets(server: Server, version: string): Promise<Map<number, ScoreTarget>> {
+    const key = `${server}|${version}`;
+    const hit = targetCache.get(key);
+    if (hit) return hit;
+    const running = targetInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+        const rows = await loadMasterTable(server, 'MasterLiveMusic');
+        const out = new Map<number, ScoreTarget>();
+        for (const row of rows) {
+            const musicId = num(row.id, -1);
+            if (musicId < 0) continue;
+            const cols = ['easyID', 'normalID', 'hardID', 'expertID'] as const;
+            cols.forEach((col, index) => {
+                const scoreId = num(row[col], -1);
+                if (scoreId > 0) out.set(scoreId, { musicId, difficulty: CHART_DIFFICULTIES[index]! });
+            });
+        }
+        targetCache.delete(key);
+        targetCache.set(key, out);
+        while (targetCache.size > 8) {
+            const oldest = targetCache.keys().next().value;
+            if (oldest === undefined || oldest === key) break;
+            targetCache.delete(oldest);
+        }
+        return out;
+    })().finally(() => targetInflight.delete(key));
+    targetInflight.set(key, task);
+    return task;
+}
+
+const convertedCache = new Map<string, { at: number; value: DeckChartOverlay }>();
+const convertedInflight = new Map<string, Promise<DeckChartOverlay | null>>();
+const CONVERTED_CACHE_MAX = 512;
+const CONVERTED_TTL_MS = 6 * 60 * 60 * 1000;
+
+async function convertedChart(id: number, target: ScoreTarget): Promise<DeckChartOverlay | null> {
+    const key = `${id}|${target.musicId}|${target.difficulty}`;
+    const hit = convertedCache.get(key);
+    if (hit && Date.now() - hit.at < CONVERTED_TTL_MS) return hit.value;
+    const running = convertedInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+        try {
+            const raw = (await getChartNotes(target.musicId, target.difficulty)) as unknown as LiveScoreChart;
+            const converted = convertLiveScoreChart(id, raw);
+            convertedCache.delete(key);
+            convertedCache.set(key, { at: Date.now(), value: converted });
+            while (convertedCache.size > CONVERTED_CACHE_MAX) {
+                const oldest = convertedCache.keys().next().value;
+                if (oldest === undefined || oldest === key) break;
+                convertedCache.delete(oldest);
+            }
+            return converted;
+        } catch (e) {
+            logger('deck', `谱面 overlay 转换失败 ${id}(${target.musicId}_${target.difficulty}): ${describeError(e)}`, 'warn');
+            return null;
+        }
+    })().finally(() => convertedInflight.delete(key));
+    convertedInflight.set(key, task);
+    return task;
 }
 
 export async function getDeckChartOverlay(server: Server, scoreIds: readonly number[]): Promise<DeckChartOverlayPayload> {
@@ -182,7 +234,7 @@ export async function getDeckChartOverlay(server: Server, scoreIds: readonly num
     if (scoreIds.length > MAX_DECK_CHART_IDS) {
         throw AppError.validation(`ids 一次最多 ${MAX_DECK_CHART_IDS} 个`);
     }
-    const targets = await scoreTargets(server);
+    const targets = await scoreTargets(server, dataVersion);
     const charts: DeckChartOverlay[] = [];
     const musicLengthsMs: Record<string, number> = {};
     const work = scoreIds.map(id => ({ id, target: targets.get(id) }));
@@ -190,17 +242,7 @@ export async function getDeckChartOverlay(server: Server, scoreIds: readonly num
     for (let i = 0; i < work.length; i += FETCH_CONCURRENCY) {
         const batch = work.slice(i, i + FETCH_CONCURRENCY);
         const results = await Promise.all(
-            batch.map(async ({ id, target }) => {
-                if (!target) return null;
-                try {
-                    const raw = (await getChartNotes(target.musicId, target.difficulty)) as unknown as LiveScoreChart;
-                    const converted = convertLiveScoreChart(id, raw);
-                    return converted;
-                } catch (e) {
-                    logger('deck', `谱面 overlay 转换失败 ${id}(${target.musicId}_${target.difficulty}): ${describeError(e)}`, 'warn');
-                    return null;
-                }
-            })
+            batch.map(({ id, target }) => (target ? convertedChart(id, target) : Promise.resolve(null)))
         );
         for (const chart of results) {
             if (!chart) continue;
@@ -210,4 +252,57 @@ export async function getDeckChartOverlay(server: Server, scoreIds: readonly num
     }
     charts.sort((a, b) => a.scoreId - b.scoreId);
     return { format: 'tomori.deck-chart-overlay/1', server, region, dataVersion, charts, musicLengthsMs };
+}
+
+interface ChartOverlayResponseEntry {
+    at: number;
+    payload: CompressedPayload;
+    bytes: number;
+}
+const responseCache = new Map<string, ChartOverlayResponseEntry>();
+const responseInflight = new Map<string, Promise<ChartOverlayResponseEntry>>();
+const RESPONSE_TTL_MS = 10 * 60 * 1000;
+const RESPONSE_CACHE_MAX = 64;
+const RESPONSE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+let responseCacheBytes = 0;
+
+/** 路由用：按（服 / 主数据版本 / 请求的 scoreId 集合）缓存序列化与压缩结果 */
+export async function getDeckChartOverlayResponse(server: Server, scoreIds: readonly number[]): Promise<CompressedPayload> {
+    let version = '';
+    try {
+        version = await masterVersion(server);
+    } catch {
+        /* 版本号拿不到也能构建 */
+    }
+    const key = `${server}|${version}|${[...scoreIds].sort((a, b) => a - b).join(',')}`;
+    const hit = responseCache.get(key);
+    if (hit && Date.now() - hit.at < RESPONSE_TTL_MS) return hit.payload;
+    const running = responseInflight.get(key);
+    if (running) return (await running).payload;
+    const task = (async () => {
+        const overlay = await getDeckChartOverlay(server, scoreIds);
+        const json = JSON.stringify(overlay);
+        const payload = await buildCompressedPayload(json, { brotli: json.length <= 2 * 1024 * 1024 });
+        const entry: ChartOverlayResponseEntry = { at: Date.now(), payload, bytes: payload.json.length };
+        const prev = responseCache.get(key);
+        if (prev) {
+            responseCacheBytes -= prev.bytes;
+            responseCache.delete(key);
+        }
+        responseCache.set(key, entry);
+        responseCacheBytes += entry.bytes;
+        while (
+            (responseCache.size > RESPONSE_CACHE_MAX || responseCacheBytes > RESPONSE_CACHE_MAX_BYTES) &&
+            responseCache.size > 0
+        ) {
+            const oldest = responseCache.keys().next().value;
+            if (oldest === undefined || oldest === key) break;
+            const dropped = responseCache.get(oldest);
+            if (dropped) responseCacheBytes -= dropped.bytes;
+            responseCache.delete(oldest);
+        }
+        return entry;
+    })().finally(() => responseInflight.delete(key));
+    responseInflight.set(key, task);
+    return (await task).payload;
 }

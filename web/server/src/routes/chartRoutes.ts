@@ -943,13 +943,25 @@ function toSongJson(s: SongLike, server: Server) {
     };
 }
 
+/** 本进程已经确认过的曲名缓存键，避免每看一次谱面都多打一次数据库 API */
+const titleCacheChecked = new Set<string>();
+
 /** 把曲名写进通用缓存（榜线图例共用）；失败无所谓 */
 async function cacheSongTitle(serverRaw: unknown, musicId: number): Promise<void> {
     const server = normalizeServer(serverRaw) ?? 'jp';
+    const key = `${server}:${musicId}`;
+    if (titleCacheChecked.has(key)) return;
     try {
-        if (await getCachedTitle(musicId, server)) return;
+        if (await getCachedTitle(musicId, server)) {
+            titleCacheChecked.add(key);
+            return;
+        }
         const song = await getSong(server, musicId);
-        if (song) await putCachedTitles(server, [{ songId: musicId, title: song.title }]);
+        if (song) {
+            await putCachedTitles(server, [{ songId: musicId, title: song.title }]);
+            titleCacheChecked.add(key);
+            if (titleCacheChecked.size > 4096) titleCacheChecked.clear();
+        }
     } catch {
         /* 缓存而已，失败不影响响应 */
     }

@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import { Router, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -466,7 +467,7 @@ export function createSonolusRouter(): Router {
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), config.bdon.timeoutMs);
         try {
-            const upstream = await fetch(url, { signal: ac.signal });
+            const upstream = await keepAliveFetch(url, { signal: ac.signal });
             if (!upstream.ok) {
                 logger('sonolus', `取官方封面失败 ${url}: HTTP ${upstream.status}`, 'warn');
                 return undefined;

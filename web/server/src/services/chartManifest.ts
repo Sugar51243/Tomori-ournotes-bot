@@ -91,8 +91,12 @@ function copyFiles(source: Record<string, unknown> | undefined, prefix: string):
  */
 async function swapFlacFiles(files: Record<string, FileEntry>): Promise<boolean> {
     let complete = true;
-    for (const [logical, entry] of Object.entries(files)) {
-        const next = await rewriteFlacEntry(entry);
+    // 并行转码：音效是 8 个独立的 FLAC，串行时冷启动要把 8 次下载+解码一个个等完
+    const results = await Promise.all(
+        Object.entries(files).map(async ([logical, entry]) => [logical, await rewriteFlacEntry(entry)] as const)
+    );
+    for (const [logical, next] of results) {
+        const entry = files[logical];
         if (next === entry && entry.asset && isFlacPath(entry.asset)) complete = false;
         files[logical] = next;
     }

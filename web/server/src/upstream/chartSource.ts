@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config';
@@ -118,14 +119,25 @@ function cacheFileFor(logicalPath: string): string {
 }
 
 async function fetchJsonOnce(url: string, timeoutMs: number): Promise<unknown> {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await keepAliveFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (res.status === 404) return undefined;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
 }
 
-/** 拉一份资源；内存/磁盘都没命中才走网络 */
+/** 拉一份资源；内存/磁盘都没命中才走网络（并发请求同一份资源时共用一次下载） */
+const assetInflight = new Map<string, Promise<unknown>>();
+
 async function fetchAsset(logicalPath: string, cacheDirPath: string, timeoutMs: number): Promise<unknown> {
+    const inflightKey = `${cacheDirPath}|${logicalPath}`;
+    const running = assetInflight.get(inflightKey);
+    if (running) return running;
+    const task = fetchAssetUncached(logicalPath, cacheDirPath, timeoutMs).finally(() => assetInflight.delete(inflightKey));
+    assetInflight.set(inflightKey, task);
+    return task;
+}
+
+async function fetchAssetUncached(logicalPath: string, cacheDirPath: string, timeoutMs: number): Promise<unknown> {
     const file = path.join(cacheDirPath, cacheFileFor(logicalPath));
     try {
         return JSON.parse(await fs.readFile(file, 'utf8'));
@@ -144,13 +156,35 @@ async function fetchAsset(logicalPath: string, cacheDirPath: string, timeoutMs: 
 // ---------------- 清单 ----------------
 
 const MANIFEST_TTL_MS = 30 * 60 * 1000;
+const MEMORY_CACHE_MAX = 512;
 const manifestCache = new Map<string, { at: number; value: ChartManifest }>();
+const manifestInflight = new Map<string, Promise<ChartManifest>>();
+
+function cachePutBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > max) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined || oldest === key) break;
+        map.delete(oldest);
+    }
+}
 
 export async function getChartManifest(musicId: number, difficulty: ChartDifficulty): Promise<ChartManifest> {
     const key = `${musicId}_${difficulty}`;
     const hit = manifestCache.get(key);
-    if (hit && Date.now() - hit.at < MANIFEST_TTL_MS) return hit.value;
+    if (hit && Date.now() - hit.at < MANIFEST_TTL_MS) {
+        cachePutBounded(manifestCache, key, hit, MEMORY_CACHE_MAX);
+        return hit.value;
+    }
+    const running = manifestInflight.get(key);
+    if (running) return running;
+    const task = loadChartManifest(key, musicId, difficulty).finally(() => manifestInflight.delete(key));
+    manifestInflight.set(key, task);
+    return task;
+}
 
+async function loadChartManifest(key: string, musicId: number, difficulty: ChartDifficulty): Promise<ChartManifest> {
     const dir = cacheDir(musicId, difficulty);
     let body: unknown;
     try {
@@ -167,7 +201,7 @@ export async function getChartManifest(musicId: number, difficulty: ChartDifficu
         if (cached) {
             logger('chart', `清单拉取失败, 用磁盘缓存兜底 ${key}: ${describeError(e)}`, 'warn');
             // 记进内存缓存(正常 TTL): 上游正在抽风时别每个请求都去戳一次
-            manifestCache.set(key, { at: Date.now(), value: cached });
+            cachePutBounded(manifestCache, key, { at: Date.now(), value: cached }, MEMORY_CACHE_MAX);
             return cached;
         }
         logger('chart', `拉清单失败 ${key}: ${describeError(e)}`, 'warn');
@@ -176,7 +210,7 @@ export async function getChartManifest(musicId: number, difficulty: ChartDifficu
     if (body === undefined) throw new AppError('NOT_FOUND', '这首歌没有这个难度的谱面');
 
     const manifest = body as ChartManifest;
-    manifestCache.set(key, { at: Date.now(), value: manifest });
+    cachePutBounded(manifestCache, key, { at: Date.now(), value: manifest }, MEMORY_CACHE_MAX);
     void fs
         .mkdir(dir, { recursive: true })
         .then(() => fs.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest), 'utf8'))
@@ -186,7 +220,10 @@ export async function getChartManifest(musicId: number, difficulty: ChartDifficu
 
 // ---------------- 谱面本体 ----------------
 
+/** 内存里留最近用过的谱面（每份几百 KB，上限 96 份防常驻内存无限涨） */
+const CHART_CACHE_MAX = 96;
 const chartCache = new Map<string, RawChart>();
+const chartInflight = new Map<string, Promise<RawChart>>();
 
 /**
  * 取谱面原数据。清单是单文件就直接拿；是 multipart 就把每个 part 拉回来按 key 拼成一个对象。
@@ -195,8 +232,18 @@ const chartCache = new Map<string, RawChart>();
 export async function getChartNotes(musicId: number, difficulty: ChartDifficulty): Promise<RawChart> {
     const key = `${musicId}_${difficulty}`;
     const hit = chartCache.get(key);
-    if (hit) return hit;
+    if (hit) {
+        cachePutBounded(chartCache, key, hit, CHART_CACHE_MAX);
+        return hit;
+    }
+    const running = chartInflight.get(key);
+    if (running) return running;
+    const task = loadChartNotes(key, musicId, difficulty).finally(() => chartInflight.delete(key));
+    chartInflight.set(key, task);
+    return task;
+}
 
+async function loadChartNotes(key: string, musicId: number, difficulty: ChartDifficulty): Promise<RawChart> {
     const manifest = await getChartManifest(musicId, difficulty);
     const dir = cacheDir(musicId, difficulty);
     // 谱面本体通常很大（实测最大 523 KB）。但**客户端正等着这个响应**：
@@ -239,7 +286,7 @@ export async function getChartNotes(musicId: number, difficulty: ChartDifficulty
         throw new AppError('UPSTREAM_BAD_RESPONSE', '谱面数据格式不是预期的结构');
     }
 
-    chartCache.set(key, chart);
+    cachePutBounded(chartCache, key, chart, CHART_CACHE_MAX);
     return chart;
 }
 
@@ -322,7 +369,21 @@ export async function findChartAudio(musicId: number, difficulty: ChartDifficult
  *
  * `relPath` 已经由路由层用白名单正则校验过，不接受任意路径。
  */
+/** 同一路径并发去重：多个用户同时拉同一首歌的音频/素材时只打一次上游 */
+const siteFileInflight = new Map<string, Promise<{ body: Buffer; contentType: string }>>();
+/** utimes 节流：每次读缓存都改时间戳是白费的 IO，每个文件最多每分钟摸一次 */
+const lastTouchAt = new Map<string, number>();
+
 export async function fetchChartSiteFile(relPath: string, opts?: { force?: boolean }): Promise<{ body: Buffer; contentType: string }> {
+    const inflightKey = `${opts?.force ? 'force' : 'normal'}|${relPath}`;
+    const running = siteFileInflight.get(inflightKey);
+    if (running) return running;
+    const task = fetchChartSiteFileUncached(relPath, opts).finally(() => siteFileInflight.delete(inflightKey));
+    siteFileInflight.set(inflightKey, task);
+    return task;
+}
+
+async function fetchChartSiteFileUncached(relPath: string, opts?: { force?: boolean }): Promise<{ body: Buffer; contentType: string }> {
     const sha = relPath.match(/([a-f0-9]{32,})/i)?.[1];
     const cacheName = sha ?? relPath.replace(/[^A-Za-z0-9._-]/g, '_');
     const file = path.join(config.chartCacheDir, 'site', cacheName);
@@ -332,7 +393,7 @@ export async function fetchChartSiteFile(relPath: string, opts?: { force?: boole
      * 上游取不到就用旧的那份（宁可给旧的也别没素材）。
      */
     const download = async (): Promise<{ body: Buffer; contentType: string }> => {
-        const res = await fetch(`${config.assetBase}/${CHART_BASE}/${relPath}`, {
+        const res = await keepAliveFetch(`${config.assetBase}/${CHART_BASE}/${relPath}`, {
             // 几 MB 的整块素材，超时给宽一点（音频也走这条路）
             signal: AbortSignal.timeout(ASSET_WAIT_MS),
         });
@@ -360,7 +421,12 @@ export async function fetchChartSiteFile(relPath: string, opts?: { force?: boole
     try {
         const body = await fs.readFile(file);
         // 摸一下时间戳，给容量清理当 LRU 用（否则只能按写入时间淘汰）
-        void fs.utimes(file, new Date(), new Date()).catch(() => undefined);
+        const now = Date.now();
+        if (now - (lastTouchAt.get(file) ?? 0) > 60_000) {
+            if (lastTouchAt.size > 2048) lastTouchAt.clear();
+            lastTouchAt.set(file, now);
+            void fs.utimes(file, new Date(now), new Date(now)).catch(() => undefined);
+        }
         return { body, contentType: mimeOf(relPath) };
     } catch {
         /* 没缓存，去拉 */
@@ -440,7 +506,7 @@ export async function fetchUpstreamAudio(
     const deadline = setTimeout(() => abort.abort(), CLIENT_WAIT_MS);
     let res: Response;
     try {
-        res = await fetch(assetUrl(audio.path), {
+        res = await keepAliveFetch(assetUrl(audio.path), {
             headers: range ? { Range: range } : undefined,
             signal: abort.signal,
         });

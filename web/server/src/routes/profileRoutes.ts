@@ -18,11 +18,13 @@ profileRouter.get(
         const row = await findById(id);
         if (!row || row.status === 'banned') throw AppError.notFound('该用户不存在');
 
-        const activity = await countUserActivity(id).catch(() => ({ posts: 0, comments: 0 }));
-        // 导入的游戏帐号摘要一并带上: 公开页和这个接口本来就是同一份数据,
-        // 单独再开一个请求只会让公开页多一次往返。
-        // 内部已按每条记录的可见性开关过滤, 隐藏的类别连计数都不会出现在这里。
-        const gameAccounts = await publicSummariesFor(id).catch(() => []);
+        const [activity, gameAccounts] = await Promise.all([
+            countUserActivity(id).catch(() => ({ posts: 0, comments: 0 })),
+            // 导入的游戏帐号摘要一并带上: 公开页和这个接口本来就是同一份数据,
+            // 单独再开一个请求只会让公开页多一次往返。
+            // 内部已按每条记录的可见性开关过滤, 隐藏的类别连计数都不会出现在这里。
+            publicSummariesFor(id).catch(() => []),
+        ]);
         ok(res, {
             user: toPublicUser(row, { postCount: activity.posts, commentCount: activity.comments, gameAccounts }),
         });

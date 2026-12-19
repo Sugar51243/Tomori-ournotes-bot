@@ -166,6 +166,11 @@ WEB_SSL_KEY=./data/ssl/key.pem
   `config.httpsProbe.local.cert` 看到（`ok` / `expiring` / `expired` / `not-yet-valid`）。
   距离到期不足 14 天会在启动日志里提醒。
 - 开了它之后，`http` 请求会被 **307 到「同主机名 + https 端口」**，路径与查询照搬；端口是 443 时地址里不带端口。
+- 自带 https 监听**默认启用 HTTP/2**（ALPN 协商，`allowHTTP1` 兼容老客户端；Express 4 不能直接挂 http2
+  对象，所以 HTTP/2 流经本机回环转给内部 HTTP/1.1 处理，`req.ip` / 限流 / 审计仍按真实客户端地址）。
+  个别环境不兼容时可在 `.env` 里设 `WEB_HTTP2=false` 退回纯 HTTP/1.1。
+- 静态产物与 API 响应都会按 `Accept-Encoding` 压缩（静态产物优先 Brotli，带 ETag/304）；
+  首次启动后会在后台把 `dist` 里的产物预压好，不占用请求线程。
 - 反代仍然是正式对外更省心的做法（证书自动续期、HSTS、真实 IP）。两种可以一起用：本机监听兜底 + 反代对外。
 
 ### http / https 自动互跳

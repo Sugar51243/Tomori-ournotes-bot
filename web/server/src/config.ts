@@ -54,6 +54,8 @@ export const config = {
      * （两个端口同时监听: http 走 `WEB_PORT`，https 走这里; 之后手动改成 80 / 443 即可）。
      */
     httpsPort: envInt('WEB_HTTPS_PORT', 0),
+    /** 自带 https 监听用 HTTP/2（allowHTTP1：老客户端照样走 HTTP/1.1）。关掉切回纯 https.createServer */
+    http2: envBool('WEB_HTTP2', true),
     /** 证书链 PEM 路径(相对 web/server 解析) */
     sslCert: envStr('WEB_SSL_CERT', ''),
     /** 私钥 PEM 路径 */
@@ -89,8 +91,8 @@ export const config = {
     jwtTtlS: envInt('WEB_JWT_TTL_S', 7 * 24 * 3600),
     cookieName: envStr('WEB_COOKIE_NAME', 'tomori_web_token'),
     cookieSecure: envBool('WEB_COOKIE_SECURE', production),
-    /** 用户行的会话微缓存(ms): 封禁/改角色最多延迟这么久生效 */
-    sessionCacheMs: envInt('WEB_SESSION_CACHE_MS', 5000),
+    /** 用户行的会话微缓存(ms): 本进程里的封禁/改角色/改资料会立刻失效缓存；这里只兜外部改库的生效延迟 */
+    sessionCacheMs: envInt('WEB_SESSION_CACHE_MS', 15_000),
 
     // ---- 注册策略 ----
     registerEnabled: envBool('WEB_REGISTER_ENABLED', true),

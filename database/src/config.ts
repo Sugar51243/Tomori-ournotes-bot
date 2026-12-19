@@ -71,8 +71,9 @@ export const config = {
     tokens: parseTokens(envStr('DB_API_TOKENS', '')),
     /** 可选的 IP 白名单(逗号分隔); 空 = 不限制。公网部署建议配上 */
     ipAllowlist: envList('DB_API_IP_ALLOWLIST'),
-    /** 每 client(令牌)每分钟请求上限; 正常批量读写远低于它, 只用来兜住失控循环 */
-    rateLimitPerMin: envInt('DB_API_RATE_LIMIT_PER_MIN', 1200),
+    /** 每 client(令牌)每分钟请求上限; 正常批量读写远低于它, 只用来兜住失控循环。
+     * web 的多个页面请求都共用 web 这个令牌，并发用户一多 1200 很容易触顶（触发即 429 报错） */
+    rateLimitPerMin: envInt('DB_API_RATE_LIMIT_PER_MIN', 6000),
     /** 未鉴权端点(健康检查)每 IP 每分钟上限 */
     rateLimitIpPerMin: envInt('DB_API_RATE_LIMIT_IP_PER_MIN', 60),
 
@@ -99,6 +100,8 @@ export const config = {
         /** bot 的库(cutoff_samples/cutoff_meta 榜线表) */
         botDatabase: envStr('MYSQL_BOT_DATABASE', 'tomori'),
         connectTimeoutMs: envInt('MYSQL_TIMEOUT_MS', 5000),
+        /** 连接池上限；并发页面请求同时查库时不用排队（MySQL max_connections 默认 151） */
+        poolSize: Math.max(2, envInt('MYSQL_POOL_SIZE', 20)),
     },
 
     // ---- MongoDB(与原先 bot/web 直连的是同一个库同一批集合) ----

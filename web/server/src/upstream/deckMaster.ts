@@ -3,6 +3,7 @@ import type { Server } from '../constants';
 import { logger, describeError } from '../logger';
 import { loadMasterTable, masterVersion, textResolver } from './masterData';
 import { deckDataRegionOf, deckLineOf } from './deckLine';
+import { buildCompressedPayload, type CompressedPayload } from '../http/precompressed';
 
 /**
  * 给 ournotes-deck 引擎的**实时主数据 overlay**。
@@ -151,45 +152,58 @@ function emptyTable(spec: TableSpec): ColumnarTable {
     return { columns: [...spec.columns], rows: [] };
 }
 
-const BATCH = 4;
+/**
+ * 这份 overlay 是 60 张主数据表的投影（约 400KB JSON）。早先每次请求都把 60 张表按 4 个一批
+ * 顺序读一遍、逐行投影、SHA-256、再 JSON.stringify + gzipSync —— 冷的时候要 1 秒多，热的时候
+ * 也要十几毫秒的同步压缩占着主线程。
+ *
+ * overlay 只随主数据版本变，所以按 `server + masterVersion` 缓存完整对象，并把序列化/压缩结果
+ * 一起缓存；同一版本的并发请求共用一次构建。客户端仍是 no-store，这里只是进程内按版本复用。
+ */
+const OVERLAY_TTL_MS = 10 * 60 * 1000;
+const OVERLAY_CACHE_MAX = 8;
+interface OverlayEntry {
+    at: number;
+    payload: CompressedPayload;
+    overlay: DeckMasterOverlay;
+}
+const overlayCache = new Map<string, OverlayEntry>();
+const overlayInflight = new Map<string, Promise<OverlayEntry>>();
 
-export async function getDeckMasterOverlay(server: Server): Promise<DeckMasterOverlay> {
+async function buildDeckMasterOverlay(server: Server, version: string): Promise<DeckMasterOverlay> {
     const line = deckLineOf(server);
     const region = deckDataRegionOf(line);
     const entries = Object.entries(DECK_MASTER_TABLE_SPECS);
     const master: Record<string, ColumnarTable> = {};
     const rawEvents: Record<string, unknown>[] = [];
 
-    for (let i = 0; i < entries.length; i += BATCH) {
-        const batch = entries.slice(i, i + BATCH);
-        const loaded = await Promise.all(
-            batch.map(async ([tableName, spec]) => {
-                try {
-                    const rows = await loadMasterTable(server, tableName);
-                    return [tableName, projectTable(spec, rows), rows] as const;
-                } catch (e) {
-                    if (spec.skipOnMissing) {
-                        logger('deck', `主数据 overlay 跳过 ${tableName}(${server}): ${describeError(e)}`, 'debug');
-                        return null;
-                    }
-                    if (spec.supplyEmptyOnMissing) {
-                        logger('deck', `主数据 overlay 缺少 ${tableName}(${server})，按零行表补上`, 'warn');
-                        return [tableName, emptyTable(spec), [] as Record<string, unknown>[]] as const;
-                    }
-                    throw e;
+    const loaded = await Promise.all(
+        entries.map(async ([tableName, spec]) => {
+            try {
+                const rows = await loadMasterTable(server, tableName);
+                return [tableName, projectTable(spec, rows), rows] as const;
+            } catch (e) {
+                if (spec.skipOnMissing) {
+                    logger('deck', `主数据 overlay 跳过 ${tableName}(${server}): ${describeError(e)}`, 'debug');
+                    return null;
                 }
-            })
-        );
-        for (const item of loaded) {
-            if (!item) continue;
-            master[item[0]] = item[1];
-            if (item[0] === 'MasterEvent') rawEvents.push(...item[2]);
-        }
+                if (spec.supplyEmptyOnMissing) {
+                    logger('deck', `主数据 overlay 缺少 ${tableName}(${server})，按零行表补上`, 'warn');
+                    return [tableName, emptyTable(spec), [] as Record<string, unknown>[]] as const;
+                }
+                throw e;
+            }
+        })
+    );
+    for (const item of loaded) {
+        if (!item) continue;
+        master[item[0]] = item[1];
+        if (item[0] === 'MasterEvent') rawEvents.push(...item[2]);
     }
 
     let dataVersion = '';
     try {
-        dataVersion = await masterVersion(server);
+        dataVersion = version || (await masterVersion(server));
     } catch {
         /* 版本号只做标识；拿不到不影响 overlay */
     }
@@ -230,4 +244,43 @@ export async function getDeckMasterOverlay(server: Server): Promise<DeckMasterOv
         master,
         events,
     };
+}
+
+async function overlayEntry(server: Server): Promise<OverlayEntry> {
+    let version = '';
+    try {
+        version = await masterVersion(server);
+    } catch {
+        /* 版本号拿不到时仍按 TTL 构建（键带空标记） */
+    }
+    const key = `${server}|${version}`;
+    const hit = overlayCache.get(key);
+    if (hit && Date.now() - hit.at < OVERLAY_TTL_MS) return hit;
+    const running = overlayInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+        const overlay = await buildDeckMasterOverlay(server, version);
+        const payload = await buildCompressedPayload(JSON.stringify(overlay));
+        const entry: OverlayEntry = { at: Date.now(), payload, overlay };
+        const cacheKey = `${server}|${version}`;
+        overlayCache.delete(cacheKey);
+        overlayCache.set(cacheKey, entry);
+        while (overlayCache.size > OVERLAY_CACHE_MAX) {
+            const oldest = overlayCache.keys().next().value;
+            if (oldest === undefined || oldest === cacheKey) break;
+            overlayCache.delete(oldest);
+        }
+        return entry;
+    })().finally(() => overlayInflight.delete(key));
+    overlayInflight.set(key, task);
+    return task;
+}
+
+export async function getDeckMasterOverlay(server: Server): Promise<DeckMasterOverlay> {
+    return (await overlayEntry(server)).overlay;
+}
+
+/** 路由用：同一版本的序列化与压缩只做一次 */
+export async function getDeckMasterOverlayResponse(server: Server): Promise<CompressedPayload> {
+    return (await overlayEntry(server)).payload;
 }

@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../../http/keepAliveFetch';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../../config';
@@ -96,7 +97,7 @@ function packGray(g: { w: number; h: number; data: Float32Array }): Uint8Array {
 /** 成员卡参照图：拉 member_thumbnail，取标定窗口（缩略图只有 ~200KB，比 full 轻得多） */
 async function memberRef(server: Server, cardId: number): Promise<CardRef | null> {
     try {
-        const res = await fetch(assetUrl(server, `MemberCard/${cardId}/member_thumbnail/member_thumbnail.png`), {
+        const res = await keepAliveFetch(assetUrl(server, `MemberCard/${cardId}/member_thumbnail/member_thumbnail.png`), {
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
         if (!res.ok) return null;
@@ -118,7 +119,7 @@ async function memberRef(server: Server, cardId: number): Promise<CardRef | null
 /** 留影卡参照图：整张 snap_thumbnail */
 async function supportRef(server: Server, assetId: number): Promise<CardRef | null> {
     try {
-        const res = await fetch(assetUrl(server, `SupportCard/${assetId}/snap_thumbnail/snap_thumbnail.png`), {
+        const res = await keepAliveFetch(assetUrl(server, `SupportCard/${assetId}/snap_thumbnail/snap_thumbnail.png`), {
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
         if (!res.ok) return null;
