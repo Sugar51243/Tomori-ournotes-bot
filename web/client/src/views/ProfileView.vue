@@ -299,14 +299,14 @@ async function doChangePassword(): Promise<void> {
                     </button>
                 </nav>
 
-                <!-- 1. 导入账号包（四种模式） -->
+                <!-- 1. 导入账号包（多种模式） -->
                 <section v-if="tab === 'import'" class="card">
                     <h2 class="card-title">导入账号包</h2>
                     <p class="card-sub">
-                        四种导入方式：<b>存档文件</b>（浏览器里解开账号包，原件不出设备，含完整成绩）、
-                        <b>截图识别</b>（上传游戏截图，识别卡库后进编辑器校对；截图仅用于识别）、
-                        <b>手动添加</b>、<b>haneoka JSON</b>（后三种没有成绩数据，歌曲默认不公开）。
-                        导入后可以随时在「导入记录」里编辑。
+                        多种导入方式：<b>存档文件</b>（浏览器里解开账号包，原件不出设备，含完整成绩）、
+                        <b>StarMoe 云存档</b>（站点配置后可用）、<b>截图识别</b>（上传游戏截图，识别卡库后进编辑器校对；截图仅用于识别）、
+                        <b>手动添加</b>、<b>haneoka API</b>（输入 haneoka API 令牌读取 Box 与游戏账号资料，可在导入记录里一键更新；
+                        非存档来源没有歌曲成绩，歌曲默认不公开）。导入后可以随时在「导入记录」里编辑。
                     </p>
 
                     <p v-if="auth.user?.profile?.gameUid" class="bound-line">

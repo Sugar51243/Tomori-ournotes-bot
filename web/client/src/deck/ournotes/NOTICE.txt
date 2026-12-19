@@ -1,0 +1,6 @@
+本目录的 WASM 引擎由 StarMoe-org/ournotes-deck 构建：
+- 仓库：https://github.com/StarMoe-org/ournotes-deck
+- 提交：9127cf23b11ac0ae13616d3324f6814426c19264
+- 构建：cargo build --release --target wasm32-unknown-unknown --manifest-path wasm/recommend/Cargo.toml
+- wasm-bindgen 0.2.127 --target web
+- 许可证：MIT OR Apache-2.0（见同目录 LICENSE-MIT / LICENSE-APACHE）

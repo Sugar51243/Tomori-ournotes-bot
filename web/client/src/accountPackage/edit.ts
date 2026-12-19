@@ -10,7 +10,7 @@ import { memberLevelCap } from './deck';
 import type { AnalyzedAccount, MasterBundle } from './types';
 
 /**
- * 账号包编辑器（手动添加 / 截图识别校对 / haneoka JSON 校对 / 编辑已有记录）的
+ * 账号包编辑器（手动添加 / 截图识别校对 / haneoka API 校对 / 编辑已有记录）的
  * 共享数据形状与前端校验。
  *
  * 服务端在保存时会用**同一套规则**再严格校验一遍（services/gameAccountEdit.ts）——
@@ -35,7 +35,7 @@ export interface AccountDraft {
     characters: CharacterEntry[];
     /** 乐队道具：保持「全量」形态（没解锁的补 0），与存档导入的数据一致 */
     bandItems: Array<[number, number]>;
-    /** 一般道具数量。编辑时原样透传（界面上不编辑它）；手动/JSON 来源为空 */
+    /** 一般道具数量。编辑时原样透传（界面上不编辑它）；haneoka API 等来源为空 */
     items: Array<[number, number]>;
 }
 
@@ -108,20 +108,19 @@ export function supportLevelCap(bundle: MasterBundle, cardId: number, limitBreak
     return bundle.supportRank[String(card[6])]?.[limitBreak]?.[0] ?? 0;
 }
 
-/** 角色评级上限（主数据阈值表有几级就是几级） */
-export function maxCharacterRank(bundle: MasterBundle): number {
-    return bundle.charRank?.exp?.length || 50;
+/** 角色评级的实际上限（与游戏当前版本一致；主数据阈值表最多到 50） */
+export const MAX_CHARACTER_RANK = 50;
+/** 乐队道具的实际上限（主数据技能效果表虽有更高行，但游戏内只到 30 级） */
+export const BAND_ITEM_LEVEL_CAP = 30;
+
+/** 角色评级上限：固定为 50（与服务端 gameAccountEdit.maxCharacterRank 同口径） */
+export function maxCharacterRank(_bundle: MasterBundle): number {
+    return MAX_CHARACTER_RANK;
 }
 
-/** 乐队道具等级上限（效果表里有几级就是几级；表缺失时按 50） */
-export function bandItemLevelCap(bundle: MasterBundle, itemId: number): number {
-    const rows = bundle.bandItemEffects[String(itemId)];
-    let max = 0;
-    for (const row of rows ?? []) {
-        const lv = typeof row?.[0] === 'number' ? row[0] : 0;
-        if (lv > max) max = lv;
-    }
-    return max > 0 ? max : 50;
+/** 乐队道具等级上限：固定为 30（与服务端 gameAccountEdit.bandItemLevelCap 同口径） */
+export function bandItemLevelCap(_bundle: MasterBundle, _itemId: number): number {
+    return BAND_ITEM_LEVEL_CAP;
 }
 
 /** 成员卡等级上限（deck.ts 的同名函数：查不到返 0） */
@@ -168,7 +167,7 @@ export function validateDraft(bundle: MasterBundle, draft: AccountDraft, opts: {
         if (cap > 0 && level > cap) issues.push({ key, message: `成员卡 #${cardId} 的等级最高 ${cap}（特训 ${training} 时），不能填 ${level}` });
         if (level < 1) issues.push({ key, message: `成员卡 #${cardId} 的等级至少是 1` });
         if (training < 0 || training > 4) issues.push({ key, message: `成员卡 #${cardId} 的特训次数必须是 0~4` });
-        if (awakening < 0 || awakening > 4) issues.push({ key, message: `成员卡 #${cardId} 的觉醒次数必须是 0~4` });
+        if (awakening < 0 || awakening > 4) issues.push({ key, message: `成员卡 #${cardId} 的觉醒等级必须是 1~5` });
         if (liveSkill < 1 || liveSkill > 5 || gekisoSkill < 1 || gekisoSkill > 5) {
             issues.push({ key, message: `成员卡 #${cardId} 的技能等级必须是 1~5` });
         }
@@ -183,9 +182,9 @@ export function validateDraft(bundle: MasterBundle, draft: AccountDraft, opts: {
         if (seen.supports.has(cardId)) issues.push({ key, message: `留影卡 #${cardId} 出现了多份 —— 同一张卡最多只能有一条` });
         seen.supports.add(cardId);
         const cap = supportLevelCap(bundle, cardId, limitBreak);
-        if (cap > 0 && level > cap) issues.push({ key, message: `留影卡 #${cardId} 的等级最高 ${cap}（限界突破 ${limitBreak} 时），不能填 ${level}` });
+        if (cap > 0 && level > cap) issues.push({ key, message: `留影卡 #${cardId} 的等级最高 ${cap}（限界突破 ${limitBreak + 1} 时），不能填 ${level}` });
         if (level < 1) issues.push({ key, message: `留影卡 #${cardId} 的等级至少是 1` });
-        if (limitBreak < 0 || limitBreak > 4) issues.push({ key, message: `留影卡 #${cardId} 的限界突破必须是 0~4` });
+        if (limitBreak < 0 || limitBreak > 4) issues.push({ key, message: `留影卡 #${cardId} 的限界突破等级必须是 1~5` });
     }
 
     const maxRank = maxCharacterRank(bundle);

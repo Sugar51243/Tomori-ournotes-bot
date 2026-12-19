@@ -38,9 +38,11 @@ web/
 | 榜线 | **数据库 API 读 bot 的 MySQL 表** | 拿原始数值画交互图，而不是显示渲染好的图片；采样点的 `origin` 字段给出实际供数源，页面页脚如实展示 |
 | 组卡器效率 / 活动数据 | **HTTP 代理到 bot**（`/chartEfficiency` / `/eventDeckContext`） | 效率模型走 bot 的回退链；降级数据（缺技能权重）时 bot 拒绝提供，组卡器不可用 |
 | 组卡器「挑战·最大出分」的逐键计分套件 | 上游 `metadata.bdon.moe` 主数据表 + `assets.bdon.moe` 谱面（服务端裁成小 JSON 下发，`/live-score-kit`，手动 gzip） | 计分常数（MasterLiveSettings/NoteParameter/JudgementParameter/ComboScoreBonus）、技能与条件目录、官方谱面逐键数据（挑战曲 × **EZ/NM/HD/EX 四难度**，逐张求最优队）；与 bot 的 `/chartEfficiency` 无关，某张谱面拿不到就那（曲 × 难度）不出行 |
+| 精确组卡模式（ournotes-deck WASM） | 引擎：StarMoe-org/ournotes-deck 构建的 WASM 随前端产物自带（`client/src/deck/ournotes/`）；数据：上游 `storage.bdon.moe` music-data 的 replay manifest / deck-data（服务端代理 `/deck-runtime` `/deck-file`）+ `metadata.bdon.moe` 实时主数据 overlay（`/deck-master`）+ `assets.bdon.moe` chart-site 谱面补齐新曲（`/deck-charts`） | 在浏览器专用 Worker 里跑精确 Top-K 搜索与整场演出模拟：综合力 / 跳过 / 自由 / Mission / Battle / Arena / 挑战 / 试炼演出，全部指标（分数、目标分、封顶分、分数与生命、活动点数、挑战点数、活动道具、组合指标）、期望/最大聚合、激奏名次与 JUST 窗口、跨曲搜索与团队养成评估。账号记录在浏览器里换算成 `ournotes.account/1`（等级→经验阈值）；数据只在页面会话内使用（服务端 no-store） |
 | 反向：bot 查账号包 / 绑定码 | **`/api/bot/*`**（共享令牌 `WEB_BOT_TOKEN` ↔ bot 的 `WEB_PLATFORM_TOKEN`） | QQ 机器人按玩家 ID 查账号包、兑换绑定码；可见性规则与公开页完全一致（隐藏分类对 bot 也 404，含绑定本人）。绑定码在「我的账号」的每条记录上生成（需先填该账号的**玩家 ID**），一次性、15 分钟有效 |
 | 交友 / 车站 | **数据库 API（MongoDB）** | 与 bot 同库同集合，两边数据互通（网页名片带账号头像，机器人的交友列表图也用同一张）；本站不持有 Mongo 凭据 |
 | 论坛 / 网页公告 / 账号 / 聊天记录 | **数据库 API（自己的 MySQL 库）** | 库名默认 `tomori_web`，由数据库 API 建表维护 |
+| 网页使用统计 | **浏览器上报 + 服务端计数 → 数据库 API（自己的 MySQL 库）** | 页面访问在路由切换时上报路由名，接口请求由服务端按 `/api` 路径归类；进程内按小时累加，每 10 秒批量写入 `web_usage_hourly`（不存原始访问日志、不记 IP）。仅超级管理员可在「管理后台 → 网页数据」查看折线图与分项数字 |
 | 自制谱 | **数据库 API（自己的 MySQL 库）** + 上游素材 | 谱面原样存库；播放清单由服务端合成，共享素材由**浏览器直连上游 CDN**（`VITE_ASSET_BASE` / `WEB_ASSET_BASE`） |
 
 ## 部署
@@ -72,6 +74,10 @@ cp .env.example .env
 - **`WEB_DB_API_URL` / `WEB_DB_API_TOKEN`** —— 数据库 API 的地址与本站专用令牌（令牌与 `database/` 的 `.env` 里 `DB_API_TOKENS` 的 `web=` 那段同值）。
 
 其余各项在 `.env.example` 里都有注释说明。
+
+可选：**StarMoe 云存档导入** —— 在 <https://bdon.moe/open-platform> 创建一个应用，把拿到的 Client ID 与
+Secret 填进 `WEB_STARMOE_OPEN_CLIENT_ID` / `WEB_STARMOE_OPEN_CLIENT_SECRET` 并重启，导入页就会出现
+「StarMoe 云存档」模式（用户需先在 StarMoe 账号页授权自己的存档）。两项都留空则完全不显示该入口。
 
 前端还有一个可选项（`cd client && cp .env.example .env`）：**`VITE_ASSET_BASE`** —— 上游素材站基址，默认 `https://assets.bdon.moe`。谱面包（一张谱约 40 MB 的共享素材）、音效、音符皮肤都由浏览器**直连**这台站点，不再经本站服务器中转，所以它要与服务端的 `WEB_ASSET_BASE` 指向同一处。注意它是**构建期**注入的常量：改完必须重新 `npm run build`（服务端改 `WEB_ASSET_BASE` 则要重启进程，清单有 30 分钟内存缓存）。
 
@@ -228,31 +234,47 @@ WEB_REDIRECT_HTTP=http://your.domain      # https 不可用时，要被引回 ht
 | 自制谱：制作 / 存草稿 / 发布 / 改自己的 | ❌ | ✅ | ✅ | ✅ |
 | 自制谱：删除任意作品、看未发布的 | ❌ | ❌ | ✅ | ✅ |
 | 删任意帖与评论、封禁用户、发网页公告、看审计 | ❌ | ❌ | ✅ | ✅ |
+| 查看网页数据（页面访问与接口请求统计） | ❌ | ❌ | ❌ | ✅ |
 | 任命/撤销管理员、修改任意账号的角色与密码 | ❌ | ❌ | ❌ | ✅ |
 
 - 管理员的每一次操作都会写入审计日志（`/admin/audit` 可查）。
+- 超级管理员可在「管理后台 → 网页数据」查看各页面与功能的使用情况：按天折线图（页面访问 / 接口请求 / 合计，可点分项表单独看某一项）、区间汇总数字与分项占比。
+  数据只保留按小时聚合后的次数，采集与落库都在后台完成，数据库暂时不可用时也不影响正常访问。
+  页面访问由前端路由切换上报（游客也计）；接口请求不计健康检查、机器人专用接口、头像静态文件和统计接口自身，口径写在页面底部。
 - 两级管理员不能改自己的角色，也不能把最后一个高级管理员降级或封禁 —— 否则就没人能再任命管理员了。
 - 社区数据的身份是 `web:<账号ID>`，QQ 机器人的身份是纯数字 QQ 号，两者同库共存、互不覆盖。
 
 ## 游戏账号包（卡库）
 
-用户的游戏存档导入后可做：查档名片的卡库展示、bot 的 b25/组卡、网站组卡器。**四种导入方式**：
+用户的游戏存档导入后可做：查档名片的卡库展示、bot 的 b25/组卡、网站组卡器。
+
+> **Our Notes 1.3.1 存档路径变化**：存档从 `Android/data/...` 迁到了应用私有目录
+> `/data/user/0/<package>/files/<hex hash>/`，旧的外部存储取包工具因此失效；现在读取本机存档需要 Root，
+> 没有 Root 的设备按 bdon.moe 的 Android 虚拟机教程用 StarMoe Box 读取/上传
+> （<https://bdon.moe/account/box/guide>）。存档的加解密格式没变，浏览器里的本地解包照旧可用；
+> 新版日服存档只有 `_profileId`、没有 `_accountid`，归一化时账号身份按 `_accountid ?? _profileId` 取。
+
+**五种导入方式**：
 
 | 方式 | 说明 |
 | --- | --- |
-| 存档文件 | 原来的路径：浏览器里解包（zip / `ONPKG1:` 文本，工具由第三方站点提供），原件不出设备，含完整成绩 |
+| 存档文件 | 浏览器里本地解包，原件不出设备，含完整成绩。支持 StarMoe Box 导出的备份 JSON（`starmoe-{intl\|jp}-{profileId}.json`，`_starmoeBox` v1 + `_player`）、Root 拷出的存档文件 / 存档目录 zip（仍按原密钥解密）、gzip 压缩的 `_player` JSON（`.json.gz`）、旧 `ONPKG1:` 文本与原样 JSON |
+| StarMoe 云存档 | 可选：用户按指引用 StarMoe Box 上传到 StarMoe 账号并授权给本站后，服务端凭开放平台应用密钥读回 gzip 存档（`/api/open/v1/saves/{intl\|jp}/{accountID}`，需在 `server/.env` 配 `WEB_STARMOE_OPEN_CLIENT_ID` / `WEB_STARMOE_OPEN_CLIENT_SECRET`，未配则不显示入口）；解压后的 `_player` 回浏览器做本地换算 |
 | 截图识别 | 上传游戏截图（成员卡列表 / 留影卡列表两屏），服务端识别卡面与等级，**结果先进编辑器校对再保存**；截图会上传、识别完即用即弃 |
 | 手动添加 | 直接打开编辑器从主数据里选卡填写 |
-| haneoka JSON | 导入 haneoka.org 组队工具「导出原始卡库」的 `haneoka-team-box-*.json`（`haneoka-team-inventory-v1/v2`），同样过编辑器校对 |
+| haneoka API | 用户输入自己的 haneoka API 令牌（`hnk_…`，需 `team:read` + `games:read`），**浏览器直连** haneoka 开放平台读取 `GET /api/v1/open/me`、`/api/v1/open/game-accounts`（绑定的游戏账号：玩家 UID / 昵称 / 区服 / Rank / Rating）与 `/api/v1/team-data/{jp\|intl}`（Box 的成员卡、留影卡、角色评级、乐队道具、T.G.W），换算后进编辑器校对；令牌只存本机 localStorage（按记录 id），不经过本站服务器。导入记录（`package_id = 'haneoka-api'`）的 `game_uid` 就是 haneoka 绑定的玩家 UID，所以这类记录同样可以填玩家 ID / 绑定 bot / 导出；「导入记录」里的「更新」按钮留空用本机已储存的令牌，输入新令牌则在校验通过并把数据更新成功后覆盖已储存的令牌。haneoka 的 `awake`/`rank` 是 1 起数，换算成本站 0 起数；team-data 不含歌曲成绩与一般道具库存 |
 
 - **编辑**：已有记录可在「导入记录」里编辑——成员卡/留影卡/角色评级/乐队道具等级/T.G.W/昵称/玩家 ID，
   以及三个公开开关。保存走 `PATCH /api/game-accounts/:id`（带 `cards`/`items` 时才加载主数据做**严格校验**；
   组卡器的 TGW 自动保存那条热路径不碰主数据）。校验口径：每类同一张卡最多一条、等级不超过卡自身
   （按特训/限界突破的）上限、区间检查；报错逐行给出原因。
-- **玩家 ID 只对账号包导入的记录开放**：它是 bot 查档/绑定的对号依据（按 ID + 服反查记录，取最近更新的
-  那条），而手动添加 / 截图识别 / haneoka JSON 都没有可核对的游戏账号（存档里的 UID 才是账号身份），放任
-  填 ID 就等于认领别人的查档记录。这类记录里该字段只读，服务端同样拒（**清空除外** —— 撤掉历史误填不伤
-  别人）；「bot 绑定码」同理只签给账号包记录。
+- **玩家 ID 只对带可核对游戏账号的记录开放**（`game_uid` 非空：存档包 / haneoka API 来源）：它是 bot 查档/绑定的
+  对号依据（按 ID + 服反查记录，取最近更新的那条），而手动添加 / 截图识别 / 旧版 haneoka JSON 都没有可核对的
+  游戏账号，放任填 ID 就等于认领别人的查档记录。这类记录里该字段只读，服务端同样拒（**清空除外** ——
+  撤掉历史误填不伤别人）；「bot 绑定码」同理只签给有游戏账号身份的记录。
+- **haneoka API 导入覆盖已有存档包记录时**（同 `game_uid + server`）：haneoka 不提供成绩与一般道具库存，
+  若旧记录里已有歌曲成绩 / 一般道具，则保留旧成绩、旧一般道具库存与旧「歌曲完成状态」公开开关，只更新
+  haneoka 能提供的卡库 / 养成 / 昵称 / 玩家 ID / T.G.W；「更新」时只 PATCH 乐队道具，同样不碰一般道具与成绩。
 - **改服务器 / 删除**：记录列表里可以改「服务器」（用来纠正导入时选错的服：明细是 master id + 数值，本身
   与服务器无关，改完卡名卡面就能正常解析），以及删除记录（软删）。改服务器若撞上**同账号同服的另一条记录**
   —— 包括界面上看不见的已删除记录（软删不释放唯一键）——会**自动合并**：以正在改的这条为准，另一条清掉，
@@ -260,6 +282,11 @@ WEB_REDIRECT_HTTP=http://your.domain      # https 不可用时，要被引回 ht
 - **导出 haneoka JSON**：`GET /api/game-accounts/:id/export/haneoka`（仅所有者）。格式细节与
   「tw/en/kr → intl、jp → jp」的区服映射、`releaseId` 的实时探测（抓不到就省略）见
   `server/src/services/haneokaExport.ts` 与 `server/src/upstream/haneokaRelease.ts`。
+- **导出 StarMoe Box JSON**：`GET /api/game-accounts/:id/export/starmoe-box`（仅所有者，需要有游戏账号 UID）。
+  生成 `starmoe-{intl|jp}-{profileId}.json`（`_starmoeBox` v1 + `_player`），可在 StarMoe Box 里「选择文件」
+  重新导入。实现见 `server/src/services/starmoeBoxExport.ts`：用主数据等级阈值把本站存的**等级**反推成
+  存档的 `_exp`，特训/觉醒/限界突破从 0 起数还原成 1 起数；不保存的回忆（`_memory`）与逐条 `_topHighScoreRatings`
+  会省略 / 合并成总 rating 一条。
 - 新三种来源没有成绩数据：建档时歌曲开关默认关，bot 侧的 b25/歌曲状态会提示「未导入成绩」。
 
 ### 截图识别（改代码前先读）

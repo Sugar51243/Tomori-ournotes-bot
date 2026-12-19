@@ -62,6 +62,29 @@ function difficultyOf(raw: unknown): ChartDifficulty {
     return raw;
 }
 
+/** 下载音频时按 MIME 选扩展名（上游曲目音频多为 m4a） */
+function audioExtOfMime(mime: string): string {
+    const m = mime.toLowerCase();
+    if (m.includes('mpeg')) return 'mp3';
+    if (m.includes('mp4')) return 'm4a';
+    if (m.includes('aac')) return 'aac';
+    if (m.includes('ogg')) return 'ogg';
+    if (m.includes('wav')) return 'wav';
+    if (m.includes('flac')) return 'flac';
+    return 'm4a';
+}
+
+function safeFilename(name: string, fallback: string): string {
+    const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
+    return cleaned || fallback;
+}
+
+/** Content-Disposition: ASCII 兜底 + RFC 5987 UTF-8 文件名（中文曲名不乱码） */
+function attachmentHeader(filename: string): string {
+    const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
 /** 歌曲列表：搜索、分页。给谱面区块的列表页与选曲下拉框用 */
 chartRouter.get(
     '/songs',
@@ -155,8 +178,10 @@ chartRouter.get(
         const musicId = pathId(req.params.musicId, '歌曲 ID');
         const difficulty = difficultyOf(req.params.difficulty);
         const range = req.get('range');
+        // ?download=1：整首下载（忽略 Range），并带上附件文件名
+        const download = req.query.download === '1' || req.query.download === 'true';
 
-        const result = await fetchUpstreamAudio(musicId, difficulty, range);
+        const result = await fetchUpstreamAudio(musicId, difficulty, download ? undefined : range);
         if (!result) throw AppError.notFound('这首歌没有可用的音频');
 
         const { upstream } = result;
@@ -168,6 +193,19 @@ chartRouter.get(
             if (v) res.setHeader(header, v);
         }
         res.setHeader('Cache-Control', 'public, max-age=604800');
+        if (download) {
+            let title = `song-${musicId}`;
+            try {
+                const manifest = await getChartManifest(musicId, difficulty);
+                if (typeof manifest.chart?.title === 'string' && manifest.chart.title.trim()) {
+                    title = manifest.chart.title.trim();
+                }
+            } catch {
+                /* 拿不到曲名就用 musicId 兜底 */
+            }
+            const filename = `${safeFilename(title, `song-${musicId}`)}_${difficulty}.${audioExtOfMime(result.mime)}`;
+            res.setHeader('Content-Disposition', attachmentHeader(filename));
+        }
 
         if (!upstream.body) throw AppError.upstream('音频流不可用');
         // 流式转发：网页播放器拖进度条时不用等整首下完。
@@ -200,7 +238,7 @@ chartRouter.get(
         const out = await fetchChartSiteFile(`charts/${file}`);
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=60');
-        res.end(out.body);
+        res.send(out.body);
     })
 );
 
@@ -235,7 +273,7 @@ chartRouter.get(
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         // 上游出新谱面版本时清单会变；这里自己有内存缓存，给个短缓存让浏览器也别反复取
         res.setHeader('Cache-Control', 'public, max-age=300');
-        res.end(manifest);
+        res.send(manifest);
     })
 );
 
@@ -775,7 +813,7 @@ chartRouter.get(
         const { manifest } = await buildCustomManifest(row);
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
-        res.end(manifest);
+        res.send(manifest);
     })
 );
 
@@ -787,7 +825,7 @@ chartRouter.get(
         const row = await loadPlayableChart(req, id);
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
-        res.end(row.chart_data);
+        res.send(row.chart_data);
     })
 );
 
@@ -800,7 +838,7 @@ chartRouter.get(
         const text = await buildCustomLiveAudio(row);
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
-        res.end(text);
+        res.send(text);
     })
 );
 
@@ -819,7 +857,12 @@ chartRouter.get(
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
 
-        const range = /^bytes=(\d*)-(\d*)$/.exec(req.get('range')?.trim() ?? '');
+        const download = req.query.download === '1' || req.query.download === 'true';
+        if (download) {
+            const filename = `${safeFilename(String(row.title || ''), `chart-${id}`)}.mp3`;
+            res.setHeader('Content-Disposition', attachmentHeader(filename));
+        }
+        const range = download ? null : /^bytes=(\d*)-(\d*)$/.exec(req.get('range')?.trim() ?? '');
         if (range) {
             const start = range[1] ? Number(range[1]) : Math.max(0, stat.size - Number(range[2]));
             const end = range[1] && range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;

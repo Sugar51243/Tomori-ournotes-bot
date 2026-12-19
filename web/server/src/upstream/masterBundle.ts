@@ -29,8 +29,10 @@ import { listSongs, loadMasterTable, masterVersion, textResolver } from './maste
  * v4 → v5：新增 liveSkillShapes（live 技能**形态**；与 liveSkillRatios 取同一行）。
  *          2026-10-13 起「挑战·最大出分」改成**逐键模拟**、不再做技能档匹配 —— 该字段暂时没有消费方，
  *          保留是因为它是上游技能的完整形态快照（bot 侧本来也不读）。
+ * v5 → v6：留影卡元组尾部补上卡名（descriptionTextID / SupportSubtitle_*）文本下标；
+ *          之前 index 2 的 nameTextID 其实是角色名（成员卡 index 3 的 subtitleTextID 才是卡名）。
  */
-export const BUNDLE_FORMAT = 5;
+export const BUNDLE_FORMAT = 6;
 
 /** 得分类技能效果：2000 = 普通加分；2004 = PERFECT 以上加分（均按全 Just 口径计入） */
 const SCORE_EFFECT_TYPES = new Set([2000, 2004]);
@@ -66,11 +68,11 @@ export interface MasterBundle {
     songs: unknown[];
     /**
      * 成员卡
-     * [id, assetID, 名idx, 副标题idx, characterId, rarity, cardType, 等级组,
+     * [id, assetID, 角色名idx, 卡名idx（副标题）, characterId, rarity, cardType, 等级组,
      *  特训组, 觉醒组, perfMax, techMax, visMax, [bestMusicTagIDs], leaderSkillID, liveSkillID]
      */
     mcards: unknown[];
-    /** 留影卡 [id, assetID, 名idx, rarity, cardType, 等级组, 突破组, perfMax, techMax, visMax, [characterIDs]] */
+    /** 留影卡 [id, assetID, 角色名idx, rarity, cardType, 等级组, 突破组, perfMax, techMax, visMax, [characterIDs], 卡名idx] */
     scards: unknown[];
     /** 角色 [id, 名idx, bandId] */
     chars: unknown[];
@@ -366,6 +368,8 @@ async function buildBundle(server: Server, version: string): Promise<MasterBundl
         num(row.technicPowerMax, 0),
         num(row.visualPowerMax, 0),
         arr(row.characterIDs).map(v => num(v)),
+        // v6：卡名（SupportSubtitle_*）；index 2 的 nameTextID 是角色名
+        put(text(row.descriptionTextID)),
     ] as unknown[]);
 
     // ---- 角色 ----

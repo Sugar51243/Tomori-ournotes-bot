@@ -191,3 +191,15 @@ export const customChartApi = {
 export function downloadChartJson(chart: RawChart, filename: string): void {
     downloadText(JSON.stringify(chart, null, 2), filename.endsWith('.json') ? filename : `${filename}.json`);
 }
+
+/**
+ * 官方曲目音频地址（服务端流式代理，支持 Range 拖动与 ?download=1 附件下载）。
+ * difficulty 用来定位该曲在清单里的音频资源（同一首歌各难度音频相同）。
+ */
+export function officialAudioUrl(
+    musicId: number,
+    difficulty: ChartDifficulty,
+    opts: { download?: boolean } = {}
+): string {
+    return `/api/charts/audio/upstream/${musicId}/${difficulty}${opts.download ? '?download=1' : ''}`;
+}

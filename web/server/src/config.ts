@@ -134,10 +134,42 @@ export const config = {
     },
 
     /**
+     * StarMoe 开放平台(可选): 用户把存档用 StarMoe Box 上传到 StarMoe 账号并授权给本站后,
+     * 服务端凭应用密钥调用 `/api/open/v1/saves/{saveServer}/{accountID}` 读回原始存档。
+     * 需要在 https://bdon.moe/open-platform 创建应用并填好 Client ID / Secret(Secret 只放服务端);
+     * 两项都留空 = 「StarMoe 云存档」导入入口不出现。
+     */
+    starmoe: {
+        openClientId: envStr('WEB_STARMOE_OPEN_CLIENT_ID', ''),
+        openClientSecret: envStr('WEB_STARMOE_OPEN_CLIENT_SECRET', ''),
+        openApiBase: envStr('WEB_STARMOE_OPEN_API_BASE', 'https://passport.bdon.moe').replace(/\/+$/, ''),
+        /** 用户授权页(带上 ?invite=<clientID>); 默认主站账号页 */
+        invitePage: envStr('WEB_STARMOE_OPEN_INVITE_PAGE', 'https://bdon.moe/account'),
+        /** 上传存档指引(Android 虚拟机教程) */
+        guideUrl: envStr('WEB_STARMOE_BOX_GUIDE_URL', 'https://bdon.moe/account/box/guide'),
+        timeoutMs: envInt('WEB_STARMOE_OPEN_TIMEOUT_MS', 20000),
+        /** 开放平台对存档的硬限制: gzip ≤ 8MiB, 解压后 JSON ≤ 32MiB */
+        maxGzipBytes: 8 * 1024 * 1024,
+        maxJsonBytes: 32 * 1024 * 1024,
+    },
+
+    /**
      * 谱面聚合模型（music-data.json，13MB；挑战live「最大出分」用）。
      * 与 bot 的「歌曲meta」同一份上游 —— 但 web 自己拉、自己落盘，不读 bot 的缓存目录。
      */
     musicDataUrl: envStr('WEB_MUSIC_DATA_URL', 'https://storage.bdon.moe/moenotes/music-data/music-data.json'),
+
+    /**
+     * 精确组卡模式（ournotes-deck WASM）的歌曲数据站点：按区服分两条线，intl 线给港澳台/韩/国际服用，
+     * jp 线单独发布。站点下的 build.json 指向 replay manifest，manifest 里有 deck-data.json 与发布引擎。
+     * 浏览器不直连（storage.bdon.moe 没有 CORS），由服务端代理文件、并实时拼主数据 overlay。
+     */
+    deck: {
+        musicDataSite: envStr('WEB_DECK_MUSIC_DATA_SITE', 'https://storage.bdon.moe/moenotes/music-data').replace(/\/+$/, ''),
+        musicDataSiteJp: envStr('WEB_DECK_MUSIC_DATA_SITE_JP', 'https://storage.bdon.moe/moenotes/jp/music-data').replace(/\/+$/, ''),
+        timeoutMs: envInt('WEB_DECK_UPSTREAM_TIMEOUT_MS', 20000),
+        maxDeckDataBytes: envInt('WEB_DECK_DATA_MAX_BYTES', 32 * 1024 * 1024),
+    },
 
     // ---- haneoka.org（只用于「导出 haneoka 卡库 JSON」：JSON 里要写上它当前的数据版本号）----
     haneoka: {

@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { chartApi } from '@/api/chart';
+import { chartApi, downloadChartJson } from '@/api/chart';
+import { ApiError } from '@/api/http';
 import { useAsync } from '@/composables/useAsync';
 import { useDebounceFn } from '@/composables/useDebounce';
-import { DIFFICULTY_LABELS, type ChartDifficulty } from '@/types/chart';
+import { useToastStore } from '@/stores/toast';
+import { useMusicPlayerStore } from '@/stores/musicPlayer';
+import { officialTrackOf } from '@/utils/chartPlayer';
+import { DIFFICULTY_LABELS, type ChartDifficulty, type SongSummary } from '@/types/chart';
 import { SERVER_LABELS, SERVER_LIST, type ServerKey } from '@/types/api';
 import BasePagination from '@/components/ui/BasePagination.vue';
 import StateBlock from '@/components/ui/StateBlock.vue';
@@ -17,6 +21,8 @@ import SourceNote from '@/components/ui/SourceNote.vue';
  */
 const route = useRoute();
 const router = useRouter();
+const toast = useToastStore();
+const player = useMusicPlayerStore();
 
 const server = ref<ServerKey>((route.query.server as ServerKey) || 'jp');
 const text = ref(typeof route.query.q === 'string' ? route.query.q : '');
@@ -79,14 +85,77 @@ function levelsOf(song: { difficulties: Array<{ key: ChartDifficulty; displayLev
         level: song.difficulties.find(d => d.key === key)?.displayLevel ?? null,
     }));
 }
+
+// ---------------------------------------------------------------- 曲目音频播放 / 谱面下载
+
+const dlMenu = ref<number | null>(null);
+
+function isCurrent(song: SongSummary): boolean {
+    return player.currentTrack?.id === `official:${song.musicId}`;
+}
+
+function playSong(song: SongSummary): void {
+    dlMenu.value = null;
+    const track = officialTrackOf(song);
+    if (!track) {
+        toast.warn('这首歌暂时没有可用音源');
+        return;
+    }
+    player.playTrack(track);
+}
+
+function queueSong(song: SongSummary): void {
+    dlMenu.value = null;
+    const track = officialTrackOf(song);
+    if (!track) {
+        toast.warn('这首歌暂时没有可用音源');
+        return;
+    }
+    if (player.enqueue(track)) toast.success(`已加入播放清单：${song.title}`);
+    else toast.info('播放清单里已经有这首歌了');
+}
+
+function queuePage(): void {
+    let added = 0;
+    for (const song of items.value) {
+        const track = officialTrackOf(song);
+        if (track && player.enqueue(track)) added++;
+    }
+    if (added) toast.success(`已把本页 ${added} 首歌加入播放清单`);
+    else toast.info('本页歌曲都已经在播放清单里了');
+}
+
+function openDownloadMenu(song: SongSummary): void {
+    if (!song.difficulties.length) {
+        toast.warn('这首歌还没有已收录的谱面');
+        return;
+    }
+    if (song.difficulties.length === 1) {
+        void downloadChart(song, song.difficulties[0].key);
+        return;
+    }
+    dlMenu.value = dlMenu.value === song.musicId ? null : song.musicId;
+}
+
+async function downloadChart(song: SongSummary, difficulty: ChartDifficulty): Promise<void> {
+    dlMenu.value = null;
+    try {
+        const res = await chartApi.officialChart(song.musicId, difficulty);
+        const safe = song.title.replace(/[\\/:*?"<>|]/g, '_');
+        downloadChartJson(res.chart, `${safe}_${difficulty}_${song.musicId}`);
+        toast.success(`已下载 ${DIFFICULTY_LABELS[difficulty]} 谱面`);
+    } catch (e) {
+        toast.error(e instanceof ApiError ? e.message : '谱面下载失败，请稍后再试');
+    }
+}
 </script>
 
 <template>
-    <div class="page">
+    <div class="page" @click="dlMenu = null">
         <div class="page-head">
             <div>
                 <h1 class="page-title">谱面</h1>
-                <p class="page-sub">浏览游戏曲目与谱面，可直接试玩或下载原始谱面数据</p>
+                <p class="page-sub">浏览游戏曲目与谱面，可在底部播放器里听曲目音频、管理播放清单，或试玩/下载谱面文件</p>
             </div>
         </div>
 
@@ -124,29 +193,88 @@ function levelsOf(song: { difficulties: Array<{ key: ChartDifficulty; displayLev
         <StateBlock v-else-if="!items.length" state="empty" title="没有匹配的曲目" description="换个关键词或筛选条件试试" />
 
         <template v-else>
-            <p class="summary xs muted">共 {{ total }} 首</p>
+            <div class="list-bar">
+                <p class="summary xs muted">共 {{ total }} 首</p>
+                <button type="button" class="page-act" title="把当前页的曲目都加入底部播放器的播放清单" @click="queuePage">
+                    ＋ 全部加入播放清单
+                </button>
+            </div>
             <div class="grid">
-                <RouterLink v-for="song in items" :key="song.musicId" :to="`/game/chart/${song.musicId}?server=${server}`" class="song">
-                    <div class="cover">
-                        <img v-if="song.jacketUrl" :src="song.jacketUrl" :alt="song.title" loading="lazy" />
-                        <div v-else class="cover-fallback">{{ song.title.slice(0, 1) }}</div>
-                    </div>
-                    <div class="meta">
-                        <div class="title" :title="song.title">{{ song.title }}</div>
-                        <div class="band xs muted">{{ song.bandName }}</div>
-                        <div class="levels">
-                            <span
-                                v-for="lv in levelsOf(song)"
-                                :key="lv.key"
-                                class="lv"
-                                :class="[lv.key, { none: lv.level === null }]"
-                                :title="lv.label"
+                <article
+                    v-for="song in items"
+                    :key="song.musicId"
+                    class="song"
+                    :class="{ current: isCurrent(song) }"
+                >
+                    <RouterLink :to="`/game/chart/${song.musicId}?server=${server}`" class="song-main">
+                        <div class="cover">
+                            <img v-if="song.jacketUrl" :src="song.jacketUrl" :alt="song.title" loading="lazy" />
+                            <div v-else class="cover-fallback">{{ song.title.slice(0, 1) }}</div>
+                        </div>
+                        <div class="meta">
+                            <div class="title" :title="song.title">{{ song.title }}</div>
+                            <div class="band xs muted">{{ song.bandName }}</div>
+                            <div class="levels">
+                                <span
+                                    v-for="lv in levelsOf(song)"
+                                    :key="lv.key"
+                                    class="lv"
+                                    :class="[lv.key, { none: lv.level === null }]"
+                                    :title="lv.label"
+                                >
+                                    {{ lv.level ?? '—' }}
+                                </span>
+                            </div>
+                        </div>
+                    </RouterLink>
+
+                    <div class="card-acts" @click.stop>
+                        <button
+                            type="button"
+                            class="act"
+                            :class="{ on: isCurrent(song) }"
+                            :title="isCurrent(song) && player.playing ? '正在播放' : '立即播放音频'"
+                            :aria-label="`播放 ${song.title}`"
+                            @click="playSong(song)"
+                        >
+                            ▶
+                        </button>
+                        <button
+                            type="button"
+                            class="act"
+                            title="加入播放清单"
+                            :aria-label="`把 ${song.title} 加入播放清单`"
+                            @click="queueSong(song)"
+                        >
+                            ＋
+                        </button>
+                        <div class="dl-wrap">
+                            <button
+                                type="button"
+                                class="act"
+                                title="下载谱面文件"
+                                :aria-label="`下载 ${song.title} 的谱面文件`"
+                                @click="openDownloadMenu(song)"
                             >
-                                {{ lv.level ?? '—' }}
-                            </span>
+                                ⬇
+                            </button>
+                            <div v-if="dlMenu === song.musicId" class="dl-menu" role="menu">
+                                <button
+                                    v-for="d in song.difficulties"
+                                    :key="d.key"
+                                    type="button"
+                                    class="dl-item"
+                                    :class="d.key"
+                                    role="menuitem"
+                                    @click="downloadChart(song, d.key)"
+                                >
+                                    <span>{{ DIFFICULTY_LABELS[d.key] }}</span>
+                                    <b>{{ d.displayLevel }}</b>
+                                </button>
+                            </div>
                         </div>
                     </div>
-                </RouterLink>
+                </article>
             </div>
             <BasePagination :page="page" :page-size="pageSize" :total="total" hide-total @update:page="setPage" />
         </template>
@@ -211,7 +339,25 @@ function levelsOf(song: { difficulties: Array<{ key: ChartDifficulty; displayLev
 .df:hover { color: var(--text); }
 .df.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
-.summary { margin-bottom: var(--space-3); }
+.list-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+}
+.summary { margin: 0; }
+.page-act {
+    border: 1px solid var(--border);
+    background: var(--bg-elev-2);
+    color: var(--text-dim);
+    border-radius: var(--radius-pill);
+    padding: 4px 12px;
+    font-size: var(--text-xs);
+}
+.page-act:hover { color: var(--accent); border-color: var(--accent); }
+
 .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -220,7 +366,8 @@ function levelsOf(song: { difficulties: Array<{ key: ChartDifficulty; displayLev
 
 .song {
     display: flex;
-    gap: var(--space-3);
+    flex-direction: column;
+    gap: var(--space-2);
     padding: var(--space-3);
     background: var(--bg-elev-1);
     border: 1px solid var(--border);
@@ -229,6 +376,69 @@ function levelsOf(song: { difficulties: Array<{ key: ChartDifficulty; displayLev
     transition: border-color var(--transition), transform var(--transition);
 }
 .song:hover { color: var(--text); border-color: var(--accent); transform: translateY(-2px); }
+.song.current { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev-1)); }
+.song-main { display: flex; gap: var(--space-3); flex: 1; min-width: 0; color: inherit; }
+.song-main:hover { color: inherit; }
+
+.card-acts {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border-subtle);
+}
+.act {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+    line-height: 1;
+}
+.act:hover { color: var(--accent); border-color: var(--accent); }
+.act.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+@media (pointer: coarse) { .act { width: 34px; height: 34px; } }
+
+.dl-wrap { position: relative; }
+.dl-menu {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 4px);
+    z-index: 10;
+    min-width: 108px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px;
+    background: var(--bg-elev-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+.dl-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+}
+.dl-item b { font-size: var(--text-sm); }
+.dl-item:hover { background: var(--bg-hover); color: var(--text); }
+.dl-item.easy span, .dl-item.easy b { color: #6ecb7a; }
+.dl-item.normal span, .dl-item.normal b { color: #57c8f5; }
+.dl-item.hard span, .dl-item.hard b { color: #ffb454; }
+.dl-item.expert span, .dl-item.expert b { color: #ff6b9d; }
 
 .cover {
     width: 64px;

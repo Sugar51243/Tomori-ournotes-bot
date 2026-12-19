@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { h } from '../http/errorHandler';
 import { ok } from '../utils/response';
-import { optStr, pathId, pagination } from '../http/validate';
+import { optStr, optInt, pathId, pagination } from '../http/validate';
 import { requireAuth, requireRole } from '../auth/guard';
 import { AppError } from '../http/errors';
 import { isRole, ROLE_RANK, type Role } from '../constants';
@@ -14,6 +14,7 @@ import * as forumRepo from '../db/repos/forumRepo';
 import * as noticeRepo from '../db/repos/noticeRepo';
 import { toPublicUser } from '../db/repos/userRepo';
 import { toPostJson, toNoticeJson } from './serialize';
+import { getUsageReport } from '../services/usageAnalytics';
 
 /**
  * 管理后台。
@@ -235,5 +236,34 @@ adminRouter.get(
             page,
             pageSize,
         });
+    })
+);
+
+/**
+ * 网页数据: 按请求次数统计各页面与功能的使用情况（折线序列 + 具体数字）。
+ * **仅超级管理员**可看 —— 属于全站运营数据, 低级管理员的管理台不显示入口, 接口也拦。
+ */
+adminRouter.get(
+    '/usage',
+    requireRole('admin_high'),
+    h(async (req, res) => {
+        const q = req.query as Record<string, unknown>;
+        const days = optInt(q, 'days', { min: 1, max: 90, def: 7 }) ?? 7;
+        // 浏览器用 -getTimezoneOffset() 传当地偏移(东八区 = 480); 缺省按 480
+        const tzOffset = optInt(q, 'tzOffset', { min: -840, max: 840, def: 480 }) ?? 480;
+        const focusKindRaw = optStr(q, 'focusKind', { max: 16 });
+        if (focusKindRaw !== undefined && focusKindRaw !== 'page' && focusKindRaw !== 'api') {
+            throw AppError.validation('focusKind 必须是 page 或 api');
+        }
+        const focusName = focusKindRaw ? optStr(q, 'focusName', { max: 64 }) : undefined;
+        if (focusKindRaw && !focusName) throw AppError.validation('缺少 focusName');
+        const report = await getUsageReport({
+            days,
+            tzOffsetMinutes: tzOffset,
+            focusKind: focusKindRaw as 'page' | 'api' | undefined,
+            focusName,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        ok(res, report);
     })
 );

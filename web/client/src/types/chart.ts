@@ -268,6 +268,8 @@ export interface NoteSkinPack {
     };
     arrows: Record<'Normal' | 'Left' | 'Right', Array<{ maxWidth: number; sprite: string }>>;
     guideColor?: string;
+    /** 单键中心纹样（宽单键上叠的官方标记）；sprites 里对应同名精灵 */
+    tapDecoration?: string;
 }
 
 // ---------------- 自制谱 ----------------

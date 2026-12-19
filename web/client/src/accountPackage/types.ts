@@ -15,12 +15,14 @@ export class PackageError extends Error {
  * 旧客户端拿到读不懂的数据, 在换算里静默算出些看似正常、其实错位的结果。
  * 顺带它还充当缓存键的一部分: 以后再加版本, 浏览器里那些旧副本自然就用不上了。
  */
-export const BUNDLE_FORMAT = 5;
+export const BUNDLE_FORMAT = 6;
 
 /**
  * live 技能的**形态**（v5）：与 music-data `deck.kinds` 的对应列一一对齐。
  * 2026-10-13 起「最大出分」改为逐键模拟、不再做技能档匹配，当前没有消费方，仅作形态快照。
  * 主数据里**没有** `durationMs`（music-data 那侧全是 5000），所以匹配时不比它。
+ * v5 → v6：留影卡元组尾部补上卡名文本下标（descriptionTextID / SupportSubtitle_*），
+ *          之前 index 2 的 nameTextID 其实是角色名（成员卡 index 3 的 subtitleTextID 才是卡名）。
  */
 export interface LiveSkillShape {
     effectType: number;
@@ -40,14 +42,14 @@ export type RateTriple = [number, number, number];
 export type LeaderSkillEffectRow = number[];
 
 /**
- * 成员卡：[id, assetID, 名idx, 副标题idx, characterId, rarity, cardType,
+ * 成员卡：[id, assetID, 角色名idx, 卡名idx（副标题）, characterId, rarity, cardType,
  *         等级组, 特训组, 觉醒组, pMax, tMax, vMax, 标签[], leaderSkillID, liveSkillID]
  */
 export type MemberCardTuple = [
     number, number, number, number, number, number, number, number, number, number, number, number, number, number[], number, number,
 ];
-/** 留影卡：[id, assetID, 名idx, rarity, cardType, 等级组, 突破组, pMax, tMax, vMax, 角色id[]] */
-export type SupportCardTuple = [number, number, number, number, number, number, number, number, number, number, number[]];
+/** 留影卡：[id, assetID, 角色名idx, rarity, cardType, 等级组, 突破组, pMax, tMax, vMax, 角色id[], 卡名idx（descriptionTextID）] */
+export type SupportCardTuple = [number, number, number, number, number, number, number, number, number, number, number[], number];
 
 /**
  * 服务端下发的主数据 bundle(见 web/server/src/upstream/masterBundle.ts)。
@@ -124,6 +126,12 @@ export interface RawPlayer {
     name?: unknown;
     aid?: unknown;
     pkg?: unknown;
+    /** 数据来源的服务器提示（StarMoe Box 导出备份带 intl / jp） */
+    serverHint?: 'jp' | 'intl';
+    /** 预览里显示的来源说明（如「StarMoe Box 导出（国际服）」） */
+    _sourceLabel?: string;
+    /** StarMoe Box 导出备份记录的原存档修改时间（Unix ms） */
+    _boxModifiedAt?: number;
     m?: unknown;
     s?: unknown;
     c?: unknown;

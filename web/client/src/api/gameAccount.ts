@@ -30,6 +30,8 @@ export interface GameAccountCreateInput {
     cards: GameAccountCardsData;
     items: GameAccountItemsData;
     songs: GameAccountSongsData;
+    /** 玩家公开 ID（只有带游戏账号 UID 的来源可填，haneoka API 导入会预填） */
+    playerId?: string;
     label?: string;
     /** 建档时的公开开关（手动/截图/JSON 来源把 songs 关掉；存档路径不传 = 全公开） */
     visibility?: Partial<Record<GameAccountCategory, boolean>>;
@@ -84,6 +86,25 @@ export const gameAccountApi = {
     /** 导出成 haneoka 组队工具可导入的卡库 JSON（仅所有者） */
     exportHaneoka: (id: number) => http.get<HaneokaInventoryPayload>(`/api/game-accounts/${id}/export/haneoka`),
 
+    /** 导出成 StarMoe Box 的本地备份 JSON（`starmoe-{intl|jp}-{profileId}.json`，仅所有者） */
+    exportStarmoeBox: (id: number) =>
+        http.get<{ fileName: string; saveServer: 'jp' | 'intl'; text: string }>(
+            `/api/game-accounts/${id}/export/starmoe-box`
+        ),
+
+    /** 本站是否启用了 StarMoe 开放平台云存档导入（含公开的 clientID / 授权页地址） */
+    starmoeStatus: () => http.get<StarmoeStatus>('/api/game-accounts/starmoe-status'),
+
+    /**
+     * 从 StarMoe 云存档读取一份已授权给本站的存档：服务端凭开放平台 Secret 下载并解压，
+     * 返回原始 `_player` JSON 文本；换算仍在浏览器本地完成。
+     */
+    fetchStarmoeSave: (input: { server: ServerKey; accountId: string }) =>
+        http.post<{ text: string; saveServer: 'jp' | 'intl'; accountId: string }>(
+            '/api/game-accounts/starmoe-save',
+            input as unknown as Record<string, unknown>
+        ),
+
     /**
      * 截图识别：裸流上传**一张** PNG（调用方先用 canvas 重编码），返回逐格观测。
      * 逐张传是为了给每张图独立的进度与状态；客户端从不把原始截图拼成一个大请求。
@@ -125,7 +146,29 @@ export const gameAccountApi = {
     /** 当前进行中的活动及其演出报酬；没有活动时 event 为 null */
     eventContext: (server: ServerKey) =>
         http.get<EventContextPayload>('/api/game-accounts/event-context', { query: { server } }),
+
+    /**
+     * 精确组卡（ournotes-deck WASM）的运行时描述：上游歌曲数据发布解析后的 deck-data 代理地址、
+     * SHA-256 / 大小与实时主数据、缺失谱面 overlay 的地址。服务端 no-store，客户端只在当前页面会话
+     * 里保留（带 TTL）。
+     */
+    exactRuntime: (server: ServerKey) =>
+        http.get<ExactDeckRuntimePayload>('/api/game-accounts/deck-runtime', { query: { server } }),
 };
+
+/** 精确组卡运行时描述（对应服务端 upstream/deckRuntime.ts） */
+export interface ExactDeckRuntimePayload {
+    status: 'available';
+    line: 'intl' | 'jp';
+    server: ServerKey;
+    deckData: { url: string; sha256: string; bytes: number };
+    masterOverlayUrl: string;
+    chartsOverlayUrl: string;
+    dataVersion: string | null;
+    masterVersion: string | null;
+    resolvedAt: number;
+    publishedEngine: { model: { name?: string; version?: string; commit: string } | null } | null;
+}
 
 /**
  * 改服务器时被合并掉的那条记录（服务端只在真发生合并时才带）。
@@ -192,6 +235,16 @@ export interface HaneokaInventoryPayload {
 /** 把卡库 JSON 存成本地文件（文件名与 haneoka 自己导出的一致：haneoka-team-box-<区服>.json） */
 export function downloadHaneokaJson(payload: HaneokaInventoryPayload): void {
     downloadText(JSON.stringify(payload, null, 2), `haneoka-team-box-${payload.server}.json`);
+}
+
+/** StarMoe 开放平台云存档导入的状态（clientID 公开，Secret 不下发） */
+export interface StarmoeStatus {
+    enabled: boolean;
+    clientId: string | null;
+    /** 已带 `?invite=<clientId>` 的授权页地址 */
+    inviteUrl: string | null;
+    guideUrl: string;
+    boxDownloadUrl: string;
 }
 
 /** 紧凑行：[musicId, 难度, 时长, 物量, 显示等级, 击奏无效, 自由base, 自由weights, 击奏base, 击奏weights, [[评级, 分数线]…]] */

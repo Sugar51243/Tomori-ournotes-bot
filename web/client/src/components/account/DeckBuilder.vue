@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, toRaw, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue';
 import { gameAccountApi, hasRunningEvent, type EventContextPayload } from '@/api/gameAccount';
 import { ApiError } from '@/api/http';
 import { useToastStore } from '@/stores/toast';
+import { beginBackgroundTask, type BackgroundTaskHandle } from '@/stores/backgroundTasks';
 import { SERVER_LABELS, type GameAccountSummary, type ServerKey } from '@/types/api';
 import { downloadBlob } from '@/utils/download';
 import { apiErrorMessage } from '@/utils/errorState';
@@ -12,6 +13,15 @@ import { masterLookups } from '@/accountPackage/analyze';
 import { deckDataLoading, loadChartEfficiency, loadLiveScoreKit, loadRecordDetail, prefetchDeckData } from '@/accountPackage/deckDataCache';
 import { renderBoardImage, renderResultImage, type ResultImageMeta } from '@/accountPackage/resultImage';
 import { loadMasterBundle } from '@/accountPackage/master';
+import { cancelDeckOptimize, isDeckJobCancelled, runDeckOptimizeInWorker } from '@/accountPackage/deckJob';
+import {
+    deckHistory as history,
+    deckHistoryNote as historyNote,
+    ensureDeckHistoryLoaded,
+    pushDeckHistory,
+    removeDeckHistoryEntry,
+    type SavedRun,
+} from '@/accountPackage/deckHistory';
 import {
     DEFAULT_JUDGEMENT,
     DEFAULT_SCHEME,
@@ -32,6 +42,7 @@ import {
 } from '@/accountPackage/optimize';
 import type { MasterBundle } from '@/accountPackage/types';
 import BaseButton from '@/components/ui/BaseButton.vue';
+import ExactDeckPanel from '@/components/account/ExactDeckPanel.vue';
 import BaseField from '@/components/ui/BaseField.vue';
 import StateBlock from '@/components/ui/StateBlock.vue';
 import AssetTile from '@/components/ui/AssetTile.vue';
@@ -53,8 +64,19 @@ const computing = ref(false);
 const exporting = ref<number | null>(null);
 const progress = ref('');
 const error = ref<string | null>(null);
+/** 组卡计算的任务令牌：停止/重算后旧任务的结果一律丢弃 */
+let computeToken = 0;
+/** 全局后台任务提示里的那一条（「组卡计算中」） */
+let computeTask: BackgroundTaskHandle | null = null;
+/** 组件已卸载：计算仍在后台线程跑，算完只写进本机历史、不再碰组件状态 */
+let unmounted = false;
 
-const mode = ref<'normal' | 'free' | 'challenge' | 'challengeScore'>('normal');
+onBeforeUnmount(() => {
+    unmounted = true;
+    // 注意：故意不取消后台计算 —— 用户切去别的页面时它继续跑，完成后结果进本机历史
+});
+
+const mode = ref<'normal' | 'free' | 'challenge' | 'challengeScore' | 'exact'>('normal');
 /** 默认全量模型（用户口径：默认按全量·暴力枚举算，精度优先） */
 const precision = ref<DeckPrecision>('full');
 /**
@@ -393,17 +415,32 @@ watch(result, value => {
 });
 
 onMounted(async () => {
-    history.value = readHistory();
+    ensureDeckHistoryLoaded();
     await loadRecords();
     if (selectedId.value) await loadEventContext();
     warmUp();
 });
 
 async function onRecordChange(): Promise<void> {
+    // 换记录是上下文切换：正在跑的计算作废（否则旧账号的结果一会儿又会冒出来）
+    if (computing.value) stopCompute();
     result.value = null;
     await loadEventContext();
     // 换记录 = 换卡库与道具，顺手把新那份也拉到后台去
     warmUp();
+}
+
+/** 停止当前组卡计算（终止后台线程，已算了一半的结果丢弃） */
+function stopCompute(): void {
+    if (!computing.value) return;
+    computeToken++;
+    cancelDeckOptimize();
+    computeTask?.done();
+    computeTask = null;
+    computing.value = false;
+    progress.value = '';
+    error.value = null;
+    toast.info('已停止计算');
 }
 
 async function compute(): Promise<void> {
@@ -421,71 +458,113 @@ async function compute(): Promise<void> {
         error.value = '至少要选一个参与搜索的谱面难度（EZ / NM / HD / EX）';
         return;
     }
+
+    // ★ 先把所有输入拍一份快照：计算在后台线程跑、等待数据时用户可以继续改控件，
+    //   这些改动**不该影响本次结果**（结果区的标注也按快照来，与用户随后看到的控件值无关）。
+    const snapshot: AppliedParams = {
+        mode: mode.value as AppliedParams['mode'],
+        precision: effectivePrecision.value,
+        scheme: effectiveScheme.value,
+        skillPercent: [...skillPercent.value],
+        tgwRank: tgwRank.value,
+        judgement: wantsMaxScoreEarly
+            ? [...DEFAULT_JUDGEMENT]
+            : [...judgementPercent.value].map(v => Number(v) || 0),
+        liveFire: fireCount.value,
+        challengeCp: challengeCp.value,
+        challengeBasis: challengeBasis.value,
+        difficulties: [...searchDifficulties.value],
+    };
+    const memoriesSnapshot = {
+        characters: { ...memoryCharacters.value },
+        music: { ...memoryMusic.value },
+    };
+    // toRaw：eventContext 是深响应式 ref，里面的数组是 Vue Proxy —— Proxy 不能被结构化克隆，
+    // 直接 postMessage 给 Worker 会抛 DataCloneError（could not be cloned）
+    const running = toRaw(runningEvent.value);
+    const maxScoreIds = [...maxScoreMusicIds.value];
+    const recordLabel = record.label || record.playerName || `记录 ${record.id}`;
+    const wantsMaxScore = snapshot.mode === 'challengeScore';
+    const wantsEvent = snapshot.mode !== 'normal';
+    const wantsChallenge = snapshot.mode === 'challenge' || snapshot.mode === 'challengeScore';
+    const useEvent = wantsEvent && running;
+
+    const token = ++computeToken;
     computing.value = true;
     error.value = null;
-    result.value = null;
+    // 不立刻清空上一次的结果：计算在后台线程跑，旧结果在本次完成前仍可查看/导出（互不冲突）
+    progress.value = '正在准备游戏数据…';
+    const task = beginBackgroundTask('组卡计算中', {
+        kind: 'compute',
+        detail: '正在准备游戏数据…（后台进行，页面可继续操作）',
+        progress: null,
+        cancel: stopCompute,
+        cancelLabel: '停止',
+    });
+    computeTask = task;
 
     try {
-        progress.value = '正在准备游戏数据…';
         // 与预热走同一条路（见 ensureBundle）：换服要换一份，缺了就真加载
         await ensureBundle();
+        if (token !== computeToken) return;
         // `toRaw` 是**保险**：真有人把上面的 shallowRef 改回了 ref，这里也还是把原对象交给穷举，
         // 不至于又变成 31 秒无响应（bundle 已是原对象时 toRaw 原样返回，零开销）
         const bundleData = toRaw(bundle.value);
         if (!bundleData) throw new Error('游戏数据加载失败，请稍后重试');
 
-        const running = runningEvent.value;
-        const wantsMaxScore = mode.value === 'challengeScore';
         // 这几份数据一般**进页面时就已经在后台拉好了**（见 deckDataCache 的说明），
         // 所以这里通常是直接吃缓存、不再等网络；真没拉完也只等它剩下的那一段。
         progress.value = '正在读取卡库与道具…';
+        task.update({ detail: '正在读取卡库与道具…（后台进行，页面可继续操作）' });
         const [{ cards, items }, charts, scoreKit] = await Promise.all([
             loadRecordDetail(record.id, record.updatedAt),
             loadChartEfficiency(),
             // 只有「挑战·最大出分」用得上；只拉勾选的难度，拉不到就传空 —— 那个模式会明确说「算不了」
             wantsMaxScore
-                ? loadLiveScoreKit(maxScoreMusicIds.value, [...searchDifficulties.value], record.server).catch(() => null)
+                ? loadLiveScoreKit(maxScoreIds, snapshot.difficulties, record.server).catch(() => null)
                 : Promise.resolve(null),
         ]);
+        if (token !== computeToken) return;
 
-        progress.value = '正在搜索队伍…';
-        // 让出一帧，否则上面那句进度用户看不到（穷举是同步的，会把主线程占满）
+        progress.value = '正在搜索队伍…（后台线程计算中，可继续操作页面）';
+        task.update({ detail: '正在搜索队伍…（后台线程计算中，可继续操作页面）' });
+        // 让出一帧，把「正在搜索」这句状态先画到界面上
         await new Promise(r => setTimeout(r, 0));
+        if (token !== computeToken) return;
 
-        const wantsEvent = mode.value !== 'normal';
-        const wantsChallenge = mode.value === 'challenge' || mode.value === 'challengeScore';
-        const useEvent = wantsEvent && running;
-        result.value = optimize({
+        // 真正的穷举在 Web Worker 里跑（deckOptimize.worker.ts）—— 主线程不被占住，
+        // 动画/点击/输入都不受影响；这里 await 它的结果即可。
+        const output = await runDeckOptimizeInWorker({
             bundle: bundleData,
             cards,
             items,
             charts,
             // 勾选的难度才进搜索池（所有模式共用；默认 HD+EX）
-            difficulties: [...searchDifficulties.value],
+            difficulties: snapshot.difficulties,
             // 实际口径：「最大出分」强制全量（算法侧也硬编码，双保险）
-            precision: effectivePrecision.value,
-            // 普通模式与挑战live 固定方案0（选择器已隐藏），见 effectiveScheme
-            scheme: effectiveScheme.value,
-            ...(effectiveScheme.value === 4 ? { skillBaselinePercent: skillPercent.value } : {}),
-            tgwCardRank: tgwRank.value,
+            precision: snapshot.precision,
+            // 普通模式与挑战live 固定方案（选择器已隐藏），见 effectiveScheme
+            scheme: snapshot.scheme,
+            ...(snapshot.scheme === 4 ? { skillBaselinePercent: snapshot.skillPercent } : {}),
+            tgwCardRank: snapshot.tgwRank,
             // 判定比率（默认 AP ⇒ 系数恰为 1，结果与旧版一致）：三个模式都参与
             judgement: {
-                perfect: Number(judgementPercent.value[0]) || 0,
-                great: Number(judgementPercent.value[1]) || 0,
-                good: Number(judgementPercent.value[2]) || 0,
-                miss: Number(judgementPercent.value[3]) || 0,
+                perfect: snapshot.judgement[0] ?? 0,
+                great: snapshot.judgement[1] ?? 0,
+                good: snapshot.judgement[2] ?? 0,
+                miss: snapshot.judgement[3] ?? 0,
             },
             // 消耗档倍率（缺省 ×1）：自由live 用火、挑战live 用 CP —— 乘在单局收益的取整内
-            liveMusicBoost: LIVE_MUSIC_BOOST[fireCount.value] ?? 1,
-            challengeMusicBoost: CHALLENGE_MUSIC_BOOST[challengeCp.value] ?? 1,
-            challengeBasis: challengeBasis.value,
+            liveMusicBoost: LIVE_MUSIC_BOOST[snapshot.liveFire] ?? 1,
+            challengeMusicBoost: CHALLENGE_MUSIC_BOOST[snapshot.challengeCp] ?? 1,
+            challengeBasis: snapshot.challengeBasis,
             // 「挑战·最大出分」：另一套搜索（逐曲求出分最大的队、逐键模拟出分）；
             // 计分套件拉不到就只出说明；回忆点数（可选）跟着一起传
             ...(wantsMaxScore
                 ? {
                       challengeMaxScore: true,
                       liveScoreKit: scoreKit ?? undefined,
-                      memories: { characters: { ...memoryCharacters.value }, music: { ...memoryMusic.value } },
+                      memories: memoriesSnapshot,
                   }
                 : {}),
             event: useEvent
@@ -500,40 +579,21 @@ async function compute(): Promise<void> {
                           ? {
                                 challengeRewards: running.challengeRewards ?? [],
                                 // 最大出分：试炼活动用试炼曲池（收益挑战榜仍走挑战曲）
-                                challengeMusicIds: wantsMaxScore
-                                    ? maxScoreMusicIds.value
-                                    : (running.challengeMusicIds ?? []),
+                                challengeMusicIds: wantsMaxScore ? maxScoreIds : (running.challengeMusicIds ?? []),
                             }
                           : {}),
                   }
                 : undefined,
         });
-        // 记录本次结果实际用的参数（出图/历史的标注跟着结果走，不跟当前选择器）；
-        // 「最大出分」固定 100% PERFECT（不读判定选择器），按实际口径记 AP —— 历史重放才一致
-        appliedParams.value = {
-            mode: mode.value,
-            precision: effectivePrecision.value,
-            scheme: effectiveScheme.value,
-            skillPercent: [...skillPercent.value],
-            tgwRank: tgwRank.value,
-            judgement: wantsMaxScore ? [...DEFAULT_JUDGEMENT] : [...judgementPercent.value].map(v => Number(v) || 0),
-            liveFire: fireCount.value,
-            challengeCp: challengeCp.value,
-            challengeBasis: challengeBasis.value,
-            difficulties: [...searchDifficulties.value],
-        };
+        if (token !== computeToken) return;
 
-        // T.G.W 等级是手填的，顺手存回记录里，下次进来不用再填
-        if (record.tgwCardRank !== tgwRank.value) {
-            void gameAccountApi.patch(record.id, { tgwCardRank: tgwRank.value }).catch(() => undefined);
-        }
         if (wantsEvent && !running) {
-            result.value.notes.unshift('当前没有进行中的活动，已按普通模式计算。');
+            output.notes.unshift('当前没有进行中的活动，已按普通模式计算。');
         }
         // 活动在跑、主数据里却查不到这个活动的加成条件行 —— 说明那份查表数据是旧的
         //（缓存过期 / 上游还没同步），此时会算出「加成全 0」的结果，必须明确提示，别让人以为活动没加成。
         if (useEvent && running && !bundleData.eventEffects.some(r => r[0] === running.eventId)) {
-            result.value.notes.unshift(
+            output.notes.unshift(
                 `⚠ 主数据里查不到活动 ${running.eventId} 的加成条件行（查表数据可能过期），本页结果未计任何活动加成；` +
                     '已尝试重新校核游戏数据，还不行请稍后再试或反馈。'
             );
@@ -545,17 +605,57 @@ async function compute(): Promise<void> {
         const unknownMembers = cards.members.filter(m => !knownMembers.has(m[0])).length;
         const unknownSupports = cards.supports.filter(s => !knownSupports.has(s[0])).length;
         if (unknownMembers || unknownSupports) {
-            result.value.notes.unshift(
+            output.notes.unshift(
                 `⚠ 账号里有 ${unknownMembers} 张成员卡 / ${unknownSupports} 张留影卡不在查表数据里（游戏数据可能还没更新），本次未参与组卡。`
             );
         }
-        // 存一份到浏览器本地：下次想看不用重算（也可以导出 PNG）
-        pushHistory();
+
+        // T.G.W 等级是手填的，顺手存回记录里，下次进来不用再填（按快照里的值）
+        if (record.tgwCardRank !== snapshot.tgwRank) {
+            void gameAccountApi.patch(record.id, { tgwCardRank: snapshot.tgwRank }).catch(() => undefined);
+        }
+
+        // 存一份到浏览器本地：下次想看不用重算（也可以导出 PNG）。
+        // 即使用户已经切走页面（组件卸载），结果也要进历史 —— 回来就能在「本机保存的结果」里载入。
+        pushDeckHistory({
+            recordId: record.id,
+            recordLabel,
+            server: record.server,
+            eventName: running?.eventName,
+            mode: snapshot.mode,
+            precision: snapshot.precision,
+            scheme: snapshot.scheme,
+            skillPercent: snapshot.skillPercent,
+            tgwRank: snapshot.tgwRank,
+            judgement: snapshot.judgement,
+            liveFire: snapshot.liveFire,
+            challengeCp: snapshot.challengeCp,
+            challengeBasis: snapshot.challengeBasis,
+            difficulties: snapshot.difficulties,
+            result: output,
+        });
+
+        if (unmounted || token !== computeToken) {
+            if (unmounted) toast.success('组卡计算完成，结果已保存到本机「本机保存的结果」列表');
+            return;
+        }
+        // 记录本次结果实际用的参数（出图/历史的标注跟着结果走，不跟当前选择器）；
+        // 「最大出分」固定 100% PERFECT（不读判定选择器），按实际口径记 AP —— 历史重放才一致
+        appliedParams.value = snapshot;
+        result.value = output;
     } catch (e) {
-        error.value = e instanceof ApiError ? e.message : e instanceof Error ? e.message : '计算失败';
+        if (token !== computeToken) return;
+        if (isDeckJobCancelled(e)) return;
+        const message = e instanceof ApiError ? e.message : e instanceof Error ? e.message : '计算失败';
+        if (unmounted) toast.error(`组卡计算失败：${message}`);
+        else error.value = message;
     } finally {
-        progress.value = '';
-        computing.value = false;
+        if (token === computeToken) {
+            progress.value = '';
+            computing.value = false;
+            computeTask?.done();
+            computeTask = null;
+        }
     }
 }
 
@@ -633,117 +733,10 @@ function perPlay(row: EventPick): string {
  * 推算结果存在**浏览器本地**（localStorage），换页、关掉重开都还在 ——
  * 算一次要 2~4 秒（还得先拉账号包与谱面数据），存下来就不用重复算了。
  * 也可以「导出图片」存成 PNG 随时翻。
+ *
+ * 读写在 `accountPackage/deckHistory.ts`（模块级）：计算在后台线程跑，用户切走页面时
+ * 组件会卸载，但结果仍要写进同一份历史，回来能直接载入。
  */
-interface SavedRun {
-    id: string;
-    savedAt: number;
-    recordId: number;
-    recordLabel: string;
-    server: ServerKey;
-    mode: 'normal' | 'free' | 'challenge' | 'challengeScore';
-    precision: DeckPrecision;
-    /** 搜索方案（0~5）；旧记录没有这个字段时按方案4 处理 */
-    scheme: DeckScheme;
-    /** 方案4 的技能基准手填值（%）；旧记录缺省按全 60 */
-    skillPercent?: number[];
-    tgwRank: number;
-    /** 参与搜索的谱面难度；旧记录没有这个字段 = 当时的四难度全算 */
-    difficulties?: number[];
-    /** 判定比率 P/G/O/M（%）；旧记录缺省 = AP（100/0/0/0），恰好等于旧结果的实际口径 */
-    judgement?: number[];
-    /** 自由live 消耗档（火）；旧记录缺省 0（×1） */
-    liveFire?: number;
-    /** 挑战live 消耗档（CP）；旧记录缺省 200（×1） */
-    challengeCp?: number;
-    /** 挑战榜收益口径；旧记录缺省 'hour'（效率）—— 同样是旧结果的实际口径 */
-    challengeBasis?: 'hour' | 'play';
-    eventName?: string;
-    result: OptimizeResult;
-}
-
-// v2：方案按精准度重编号（最准为 0）——旧条目的编号含义不同，升版直接丢弃，避免载入错方案
-// v3：再整理一次编号（0 全曲+实际基准 / 1 暴力枚举 / 2 均值基准取序 / 3 曲长前50 / 4 基准取序 / 5 队伍反采）
-const HISTORY_KEY = 'tomori.deckHistory.v3';
-/** 最多留几份（结果 JSON 不小，别把浏览器配额塞满） */
-const HISTORY_MAX = 8;
-const history = ref<SavedRun[]>([]);
-const historyNote = ref('');
-
-function readHistory(): SavedRun[] {
-    try {
-        const raw = localStorage.getItem(HISTORY_KEY);
-        return raw ? (JSON.parse(raw) as SavedRun[]) : [];
-    } catch {
-        return [];
-    }
-}
-
-function writeHistory(list: SavedRun[]): void {
-    // 配额满了就丢最旧的再试（隐私模式下写不进去则提示，不影响本次结果）
-    const attempt = [...list];
-    for (;;) {
-        try {
-            localStorage.setItem(HISTORY_KEY, JSON.stringify(attempt));
-            history.value = attempt;
-            historyNote.value = '';
-            return;
-        } catch {
-            if (attempt.length <= 1) {
-                historyNote.value = '浏览器本地存储写不进去（可能是无痕模式），这次结果没能保存。';
-                return;
-            }
-            attempt.pop();
-        }
-    }
-}
-
-function pushHistory(): void {
-    const record = selected.value;
-    if (!record || !result.value) return;
-    const entry: SavedRun = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        savedAt: Date.now(),
-        recordId: record.id,
-        recordLabel: record.label || record.playerName || `记录 ${record.id}`,
-        server: record.server,
-        // 全部存**本次结果实际用的**参数（同 appliedParams）—— 用户改完选择器没重算时，
-        // 历史条目仍应与结果一致
-        mode: appliedParams.value.mode,
-        precision: appliedParams.value.precision,
-        scheme: appliedParams.value.scheme,
-        skillPercent: [...appliedParams.value.skillPercent],
-        tgwRank: appliedParams.value.tgwRank,
-        // 存**本次实际用的**判定/消耗/口径/难度（同 appliedParams）—— 去重键也用它们
-        judgement: [...appliedParams.value.judgement],
-        liveFire: appliedParams.value.liveFire,
-        challengeCp: appliedParams.value.challengeCp,
-        challengeBasis: appliedParams.value.challengeBasis,
-        difficulties: [...appliedParams.value.difficulties],
-        eventName: runningEvent.value?.eventName,
-        result: result.value,
-    };
-    // 同一账号 + 同一套参数只留最新一份；旧记录没有新字段 → 按各自的缺省（= 旧结果的实际口径）补
-    const rest = readHistory().filter(
-        h =>
-            !(
-                h.recordId === entry.recordId &&
-                h.mode === entry.mode &&
-                h.precision === entry.precision &&
-                (h.scheme ?? DEFAULT_SCHEME) === entry.scheme &&
-                (h.skillPercent ?? DEFAULT_SKILL_PERCENT).join() === (entry.skillPercent ?? DEFAULT_SKILL_PERCENT).join() &&
-                h.tgwRank === entry.tgwRank &&
-                h.server === entry.server &&
-                (h.judgement ?? DEFAULT_JUDGEMENT).join() === (entry.judgement ?? DEFAULT_JUDGEMENT).join() &&
-                (h.liveFire ?? 0) === entry.liveFire &&
-                (h.challengeCp ?? 200) === entry.challengeCp &&
-                (h.challengeBasis ?? 'hour') === entry.challengeBasis &&
-                // 旧记录没有难度字段 = 当时的四难度全算
-                (h.difficulties ?? LEGACY_SEARCH_DIFFICULTIES).join() ===
-                    (entry.difficulties ?? LEGACY_SEARCH_DIFFICULTIES).join()
-            )
-    );
-    writeHistory([entry, ...rest].slice(0, HISTORY_MAX));
-}
 
 function loadRun(run: SavedRun): void {
     const record = records.value.find(r => r.id === run.recordId);
@@ -751,6 +744,8 @@ function loadRun(run: SavedRun): void {
         historyNote.value = '这份结果对应的账号记录已被删除，载入不了。';
         return;
     }
+    // 正在后台算的话先停掉，免得旧计算完成后再把刚载入的结果覆盖掉
+    if (computing.value) stopCompute();
     selectedId.value = run.recordId;
     mode.value = run.mode;
     precision.value = run.precision;
@@ -781,7 +776,7 @@ function loadRun(run: SavedRun): void {
 }
 
 function removeRun(id: string): void {
-    writeHistory(readHistory().filter(h => h.id !== id));
+    removeDeckHistoryEntry(id);
 }
 
 function whenText(ms: number): string {
@@ -873,6 +868,14 @@ async function exportPng(): Promise<void> {
         />
 
         <template v-else>
+            <ExactDeckPanel
+                v-if="mode === 'exact'"
+                :records="usable"
+                :initial-record-id="selectedId"
+                @exit="mode = 'normal'"
+                @record-change="selectedId = $event"
+            />
+            <template v-else>
             <section class="card controls">
                 <div class="row-wrap">
                     <BaseField label="账号记录" hint="多个导入记录时选一个">
@@ -900,6 +903,7 @@ async function exportPng(): Promise<void> {
                                         : (isTrialEvent ? '（本活动无试炼曲）' : '（本活动无挑战曲）')
                                 }}
                             </option>
+                            <option value="exact">精确搜索 · ournotes-deck（精确 Top-K · 全部算法）</option>
                         </select>
                     </BaseField>
 
@@ -912,7 +916,8 @@ async function exportPng(): Promise<void> {
                     >
                         <div class="diff-checks">
                             <label v-for="d in DIFFICULTY_OPTIONS" :key="d.value" class="diff-check">
-                                <input v-model="difficulties" type="checkbox" :value="d.value" :disabled="computing" />
+                                <!-- 计算在后台线程跑：不锁任何控件，用户可以边算边改参数（改完再点「开始计算」） -->
+                                <input v-model="difficulties" type="checkbox" :value="d.value" />
                                 <span>{{ d.label }}</span>
                             </label>
                         </div>
@@ -1114,6 +1119,7 @@ async function exportPng(): Promise<void> {
 
                 <div class="actions">
                     <BaseButton variant="primary" :loading="computing" @click="compute">开始计算</BaseButton>
+                    <BaseButton v-if="computing" variant="ghost" @click="stopCompute">停止计算</BaseButton>
                     <!-- 活动模式一个范围一个按钮：想看哪组榜就出哪张，卡图也只拉那一组要用的 -->
                     <template v-if="result && result.mode === 'event' && result.boards?.length">
                         <BaseButton
@@ -1131,6 +1137,7 @@ async function exportPng(): Promise<void> {
                     <span v-else-if="eventLoading" class="muted small">正在查当前活动…</span>
                     <!-- 数据是进页面就在后台拉的，这里只说明「为什么第一次按会快」 -->
                     <span v-else-if="deckDataLoading" class="muted small">正在后台准备数据…（可以先看别的，回来就能算）</span>
+                    <span v-if="computing" class="xs muted">计算在后台线程进行，页面仍可正常操作；修改参数不会影响本次结果</span>
                 </div>
 
                 <!-- 各方案对照只在自由live 显示 —— 其余模式方案被固定，列出来只会误导 -->
@@ -1236,7 +1243,7 @@ async function exportPng(): Promise<void> {
                                     :kind="i === LEADER_SLOT_INDEX ? '队长（3 号位）' : '成员卡'"
                                     :id="m.cardId"
                                     :caption="`Lv.${m.level}`"
-                                    :detail="[`特训 ${m.training} · 觉醒 ${m.awakening}`]"
+                                    :detail="[`特训 ${m.training} · 觉醒 ${m.awakening + 1}`]"
                                 />
                                 <span class="sep" aria-hidden="true">+</span>
                                 <AssetTile
@@ -1247,7 +1254,7 @@ async function exportPng(): Promise<void> {
                                     kind="留影卡"
                                     :id="s.cardId"
                                     :caption="`Lv.${s.level}`"
-                                    :detail="[`限界突破 ${s.limitBreak}`]"
+                                    :detail="[`限界突破 ${s.limitBreak + 1}`]"
                                 />
                             </div>
 
@@ -1422,7 +1429,7 @@ async function exportPng(): Promise<void> {
                                                     :kind="mi === LEADER_SLOT_INDEX ? '队长（3 号位）' : '成员卡'"
                                                     :id="m.cardId"
                                                     :caption="`Lv.${m.level}`"
-                                                    :detail="[`特训 ${m.training} · 觉醒 ${m.awakening}`]"
+                                                    :detail="[`特训 ${m.training} · 觉醒 ${m.awakening + 1}`]"
                                                 />
                                                 <span class="sep" aria-hidden="true">+</span>
                                                 <AssetTile
@@ -1433,7 +1440,7 @@ async function exportPng(): Promise<void> {
                                                     kind="留影卡"
                                                     :id="s.cardId"
                                                     :caption="`Lv.${s.level}`"
-                                                    :detail="[`限界突破 ${s.limitBreak}`]"
+                                                    :detail="[`限界突破 ${s.limitBreak + 1}`]"
                                                 />
                                             </div>
                                         </details>
@@ -1488,6 +1495,7 @@ async function exportPng(): Promise<void> {
                         </ul>
                     </section>
                 </template>
+            </template>
             </template>
         </template>
     </div>

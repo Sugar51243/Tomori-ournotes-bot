@@ -1,3 +1,5 @@
+import { beginHttpActivity, endHttpActivity } from '@/utils/activity';
+
 /**
  * 与后端约定的统一信封:
  *   成功 { ok: true,  data }
@@ -109,23 +111,29 @@ function unwrap<T>(method: string, path: string, status: number, text: string): 
 }
 
 async function send<T>(method: string, path: string, init: RequestInit): Promise<T> {
-    let res: Response;
+    // 在途请求计数（全局「正在请求数据…」提示用）；任何退出路径都要减回去
+    beginHttpActivity();
     try {
-        res = await fetch(withQuery(path, (init as { query?: RequestOptions['query'] }).query), {
-            // 同源请求也要带上 Cookie —— 登录态就靠它
-            credentials: 'same-origin',
-            ...init,
-        });
-    } catch (e) {
-        if ((e as Error)?.name === 'AbortError') throw e;
-        throw new ApiError('NETWORK', '网络连接失败，请检查网络后重试', 0);
-    }
+        let res: Response;
+        try {
+            res = await fetch(withQuery(path, (init as { query?: RequestOptions['query'] }).query), {
+                // 同源请求也要带上 Cookie —— 登录态就靠它
+                credentials: 'same-origin',
+                ...init,
+            });
+        } catch (e) {
+            if ((e as Error)?.name === 'AbortError') throw e;
+            throw new ApiError('NETWORK', '网络连接失败，请检查网络后重试', 0);
+        }
 
-    try {
-        return unwrap<T>(method, path, res.status, await res.text());
-    } catch (e) {
-        if (e instanceof ApiError) notifyAuthExpired(e);
-        throw e;
+        try {
+            return unwrap<T>(method, path, res.status, await res.text());
+        } catch (e) {
+            if (e instanceof ApiError) notifyAuthExpired(e);
+            throw e;
+        }
+    } finally {
+        endHttpActivity();
     }
 }
 
@@ -152,6 +160,15 @@ export function postRawWithProgress<T>(
     signal?: AbortSignal
 ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+        // 上传也可能耗时很久，计入全局在途请求数（退出路径可能多次触发，只减一次）
+        beginHttpActivity();
+        let settled = false;
+        const finish = (): void => {
+            if (settled) return;
+            settled = true;
+            endHttpActivity();
+        };
+
         const xhr = new XMLHttpRequest();
         xhr.open('POST', path);
         xhr.setRequestHeader('Content-Type', contentType);
@@ -162,6 +179,7 @@ export function postRawWithProgress<T>(
             if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
         };
         xhr.onload = () => {
+            finish();
             try {
                 resolve(unwrap<T>('POST', path, xhr.status, xhr.responseText));
             } catch (e) {
@@ -169,11 +187,22 @@ export function postRawWithProgress<T>(
                 reject(e);
             }
         };
-        xhr.onerror = () => reject(new ApiError('NETWORK', '网络连接失败，请检查网络后重试', 0));
-        xhr.onabort = () => reject(new DOMException('aborted', 'AbortError'));
+        xhr.onerror = () => {
+            finish();
+            reject(new ApiError('NETWORK', '网络连接失败，请检查网络后重试', 0));
+        };
+        xhr.onabort = () => {
+            finish();
+            reject(new DOMException('aborted', 'AbortError'));
+        };
         signal?.addEventListener('abort', () => xhr.abort(), { once: true });
 
-        xhr.send(body);
+        try {
+            xhr.send(body);
+        } catch (e) {
+            finish();
+            reject(e);
+        }
     });
 }
 

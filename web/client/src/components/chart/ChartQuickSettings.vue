@@ -153,7 +153,7 @@ function displayValue(item: LiveOptionItem): string {
             <NavIcon name="chart" :size="15" />
             <h3>显示设置</h3>
             <span class="spacer" />
-            <button class="link" @click="resetAll">恢复默认</button>
+            <button class="link" @click="resetAll"><NavIcon name="undo" :size="12" /> 恢复默认</button>
         </header>
 
         <div class="grid">
@@ -181,6 +181,7 @@ function displayValue(item: LiveOptionItem): string {
         </div>
 
         <button v-if="others.length" class="more" @click="expanded = !expanded">
+            <NavIcon name="grid" :size="13" />
             {{ expanded ? '收起' : '更多设置' }}
             <NavIcon name="down" :size="12" :class="{ flip: expanded }" />
         </button>
@@ -228,7 +229,7 @@ function displayValue(item: LiveOptionItem): string {
 }
 .head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); color: var(--text-dim); }
 .head h3 { font-size: var(--text-sm); font-weight: 600; }
-.link { background: none; border: 0; color: var(--text-mute); font-size: var(--text-xs); }
+.link { display: inline-flex; align-items: center; gap: 3px; background: none; border: 0; color: var(--text-mute); font-size: var(--text-xs); }
 .link:hover { color: var(--accent); }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--space-3) var(--space-5); }

@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import type { ServerKey } from '@/types/api';
 import { masterLookups, type MasterLookups } from '@/accountPackage/analyze';
 import { cardThumbUrl, characterIconUrl, supportThumbUrl } from '@/accountPackage/assets';
+import { RARITY_OPTIONS, rarityLabel, rarityTone } from '@/accountPackage/labels';
 import { text } from '@/accountPackage/master';
 import type { MasterBundle } from '@/accountPackage/types';
 import BaseButton from '@/components/ui/BaseButton.vue';
@@ -64,11 +65,7 @@ const CARD_TYPES: Array<{ value: number; label: string }> = [
 ];
 const RARITIES: Array<{ value: number; label: string }> = [
     { value: 0, label: '全部稀有度' },
-    { value: 4, label: 'SSR' },
-    { value: 3, label: 'SR' },
-    { value: 2, label: 'R' },
-    { value: 10, label: 'EX' },
-    { value: 20, label: 'BD' },
+    ...RARITY_OPTIONS,
 ];
 
 const lookups = shallowRef<MasterLookups>(masterLookups(props.bundle));
@@ -121,7 +118,7 @@ const items = computed<PickerItem[]>(() => {
             return {
                 id: card[0],
                 name: lk.supportName(card[0]),
-                sub: characterIds.map(cid => lk.characterName(cid)).filter(Boolean).join('、'),
+                sub: lk.supportCharacters(card[0]),
                 src: supportThumbUrl(props.server, lk.supportAssetId(card[0])),
                 rarity: card[3],
                 cardType: card[4],
@@ -258,6 +255,7 @@ watch(fBand, () => {
                     @click="toggle(it)"
                 >
                     <img v-if="it.src" :src="it.src" :alt="it.name" loading="lazy" />
+                    <span v-if="it.rarity" class="cell-rarity" :class="rarityTone(it.rarity)">{{ rarityLabel(it.rarity) }}</span>
                     <span class="cell-name">{{ it.name || `#${it.id}` }}</span>
                     <span v-if="it.sub" class="cell-sub">{{ it.sub }}</span>
                     <span v-if="exclude?.has(it.id)" class="cell-taken">已在列表</span>
@@ -360,6 +358,24 @@ watch(fBand, () => {
     border-radius: var(--radius-sm);
     background: var(--bg-elev-3);
 }
+.cell-rarity {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    z-index: 1;
+    padding: 1px 4px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-overlay);
+    color: var(--text-dim);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.4;
+    backdrop-filter: blur(2px);
+}
+.cell-rarity.ssr { color: var(--accent-3); }
+.cell-rarity.sr { color: var(--accent-2); }
+.cell-rarity.ex { color: var(--warn); }
+.cell-rarity.bd { color: var(--danger); }
 .cell-name { font-size: var(--text-xs); color: var(--text); line-height: 1.3; }
 .cell-sub { font-size: var(--text-xs); color: var(--text-mute); }
 .cell-taken { font-size: var(--text-xs); color: var(--accent); }

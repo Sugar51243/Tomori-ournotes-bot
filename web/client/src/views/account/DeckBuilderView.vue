@@ -14,7 +14,7 @@ import SourceNote from '@/components/ui/SourceNote.vue';
         <div class="page-head">
             <div>
                 <h1 class="page-title">组卡</h1>
-                <p class="page-sub">用导入的卡库算综合力与活动收益，全部在你的浏览器里计算</p>
+                <p class="page-sub">用导入的卡库算综合力、活动收益与精确 Top-K 组卡，全部在你的浏览器里计算</p>
             </div>
         </div>
         <DeckBuilder />

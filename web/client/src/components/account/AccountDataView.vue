@@ -14,7 +14,7 @@ import {
     type SongResultEntry,
 } from '@/types/api';
 import { masterLookups, type MasterLookups } from '@/accountPackage/analyze';
-import { DIFFICULTY_LONG, difficultyLongLabel } from '@/accountPackage/labels';
+import { DIFFICULTY_LONG, difficultyLongLabel, rarityLabel, rarityTone } from '@/accountPackage/labels';
 import { loadMasterBundle } from '@/accountPackage/master';
 import { cardThumbUrl, supportThumbUrl, itemIconUrl, bandSmallIconUrl, jacketUrl } from '@/accountPackage/assets';
 import type { MasterBundle } from '@/accountPackage/types';
@@ -59,11 +59,9 @@ const SONG_PAGE_SIZE = 50;
 /** 素材 URL 全部按这条记录的服务器来拼（不同服的语言目录不一样） */
 const server = computed(() => props.account.server);
 
-/** 稀有度 → 角标配色（2/3/4 是 R/SR/SSR 这一档；更高的档位沿用最亮的） */
+/** 稀有度 → 角标配色（与手动编辑器的稀有度标签共用同一套映射） */
 function rarityClass(rarity: number): string {
-    if (rarity >= 4) return 'ssr';
-    if (rarity === 3) return 'sr';
-    return 'r';
+    return rarityTone(rarity);
 }
 
 /**
@@ -221,12 +219,12 @@ function b25Level(entry: B25TopEntry): number {
                     kind="成员卡"
                     :id="m[0]"
                     :caption="`Lv.${m[1]}`"
-                    :detail="[`特训 ${m[2]} · 觉醒 ${m[3]}`, `技能 ${m[4]} / ${m[5]}`]"
+                    :detail="[`角色 ${lookups?.cardCharacter(m[0]) || '—'}`, `特训 ${m[2]} · 觉醒 ${m[3] + 1}`, `技能 ${m[4]} / ${m[5]}`]"
                     :dim="!lookups?.cardName(m[0])"
                 >
                     <template #badge>
-                        <span class="badge-corner" :class="rarityClass(lookups?.cardRarity(m[0]) ?? 0)">
-                            {{ lookups?.cardRarity(m[0]) || '' }}
+                        <span v-if="lookups?.cardRarity(m[0])" class="badge-corner" :class="rarityClass(lookups?.cardRarity(m[0]) ?? 0)">
+                            {{ rarityLabel(lookups?.cardRarity(m[0]) ?? 0) }}
                         </span>
                     </template>
                 </AssetTile>
@@ -242,9 +240,15 @@ function b25Level(entry: B25TopEntry): number {
                     kind="留影卡"
                     :id="s[0]"
                     :caption="`Lv.${s[1]}`"
-                    :detail="[`限界突破 ${s[2]}`]"
+                    :detail="[`角色 ${lookups?.supportCharacters(s[0]) || '—'}`, `限界突破 ${s[2] + 1}`]"
                     :dim="!lookups?.supportName(s[0])"
-                />
+                >
+                    <template #badge>
+                        <span v-if="lookups?.supportRarity(s[0])" class="badge-corner" :class="rarityClass(lookups?.supportRarity(s[0]) ?? 0)">
+                            {{ rarityLabel(lookups?.supportRarity(s[0]) ?? 0) }}
+                        </span>
+                    </template>
+                </AssetTile>
             </div>
         </div>
 
@@ -447,6 +451,8 @@ h5 { font-size: var(--text-sm); color: var(--text-dim); margin-top: var(--space-
 }
 .badge-corner.ssr { color: var(--accent-3); font-weight: 700; }
 .badge-corner.sr { color: var(--accent-2); font-weight: 600; }
+.badge-corner.ex { color: var(--warn); font-weight: 700; }
+.badge-corner.bd { color: var(--danger); font-weight: 700; }
 .badge-corner.r { color: var(--text-dim); }
 .score-badge { font-size: 9px; }
 

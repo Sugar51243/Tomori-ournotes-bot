@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { gameAccountApi, type LiveScoreKitPayload } from '@/api/gameAccount';
 import type { GameAccountCardsData, GameAccountItemsData, ServerKey } from '@/types/api';
+import { beginBackgroundTask, type BackgroundTaskHandle } from '@/stores/backgroundTasks';
 import { toChartEfficiency, type ChartEfficiency } from './deck';
 import { loadMasterBundle } from './master';
 
@@ -48,15 +49,50 @@ const cache = new Map<string, Entry>();
 const pendingCount = ref(0);
 export const deckDataLoading = computed(() => pendingCount.value > 0);
 
+/** 正在请求的数据名字（全局后台任务提示里展示：正在请求：主数据、谱面效率表…） */
+const loadingLabels = new Map<string, number>();
+let dataTask: BackgroundTaskHandle | null = null;
+
+function labelOf(key: string): string {
+    if (key === 'chart-efficiency') return '谱面效率表';
+    if (key === 'master-bundle') return '游戏主数据';
+    if (key.startsWith('live-score-kit/')) return '逐键计分套件';
+    if (key.startsWith('record/')) return '账号卡库与道具';
+    return '组卡数据';
+}
+
+function refreshDataTask(): void {
+    if (pendingCount.value > 0) {
+        const names = [...new Set([...loadingLabels.keys()].map(labelOf))].join('、');
+        const detail = names ? `正在请求：${names}（不影响继续操作页面）` : '正在请求组卡所需数据…';
+        if (dataTask) dataTask.update({ detail });
+        else dataTask = beginBackgroundTask('组卡数据后台准备中', { kind: 'data', detail });
+    } else if (dataTask) {
+        dataTask.done();
+        dataTask = null;
+    }
+}
+
+/** 给一次异步请求计入「后台准备中」统计（不缓存；用于不走 once 的主数据请求） */
+function track(labelKey: string, task: Promise<unknown>): Promise<unknown> {
+    pendingCount.value++;
+    loadingLabels.set(labelKey, (loadingLabels.get(labelKey) ?? 0) + 1);
+    refreshDataTask();
+    return task.finally(() => {
+        pendingCount.value--;
+        const left = (loadingLabels.get(labelKey) ?? 1) - 1;
+        if (left <= 0) loadingLabels.delete(labelKey);
+        else loadingLabels.set(labelKey, left);
+        refreshDataTask();
+    });
+}
+
 function once<T>(key: string, load: () => Promise<T>): Promise<T> {
     const hit = cache.get(key);
     // 过期的直接当没有：下面会用同一个键覆盖掉它
     if (hit && Date.now() - hit.at < DATA_TTL_MS) return hit.task as Promise<T>;
 
-    pendingCount.value++;
-    const task = load().finally(() => {
-        pendingCount.value--;
-    });
+    const task = track(key, load()) as Promise<T>;
     // 失败的不留在表里：否则 TTL 内每次重试都拿到同一个失败，得刷新页面才能恢复
     task.catch(() => cache.delete(key));
     cache.set(key, { task, at: Date.now() });
@@ -132,7 +168,7 @@ export function loadRecordDetail(recordId: number, updatedAt: number): Promise<R
  * 回来就能直接用。（真失败了也无所谓，按「开始计算」时还会再拉一次。）
  */
 export function prefetchDeckData(server: ServerKey, record?: { id: number; updatedAt: number }): void {
-    void loadMasterBundle(server).catch(() => undefined);
+    void track('master-bundle', loadMasterBundle(server)).catch(() => undefined);
     void loadChartEfficiency().catch(() => undefined);
     if (record) void loadRecordDetail(record.id, record.updatedAt).catch(() => undefined);
     // 「逐键计分套件」要挑战曲集合与搜索难度才知道拉哪些谱面 —— 由调用方在拿到活动上下文 /

@@ -21,12 +21,14 @@ export const KEY_HINTS: KeyHint[] = [
     { group: '画笔', keys: '（已精简）', desc: '长条节点、轨迹、隐藏、划键方向等变体：点一下已选中的键就在形态链里循环' },
 
     { group: '编辑', keys: '左键', desc: '放置 / 选中；点已选中的音符换形态；拿画笔点已有音符 = 改成该类型' },
+    { group: '编辑', keys: '左键横向拖动', desc: '放音符时拖出的范围就是占轨宽度（不拖则用工具栏「占轨」值）' },
     { group: '编辑', keys: '右键拖动', desc: '橡皮擦，扫过即删' },
     { group: '编辑', keys: '中键拖动', desc: '任何工具下都能拖时间' },
+    { group: '编辑', keys: '拖顶部标尺', desc: '拖动播放头定位时间；滚轮也能拖（下落视图）' },
     { group: '编辑', keys: '点长条带子（选择工具）', desc: '选中这一段连接 → Delete 断开（两个键都留着，线拆成两条）' },
     { group: '编辑', keys: 'Alt + 点长条带子（选择工具）', desc: '在中间插一个中继节点；再点它切换显示/隐藏' },
     { group: '编辑', keys: '点长条带子（画笔工具）', desc: '同上：插中继节点；按住 Alt 让给画笔放音符' },
-    { group: '编辑', keys: 'BPM 工具下', desc: '点空白 = 加变速点 · 拖标记 = 换小节 · 右键扫掉；数值在右侧「变速」里改' },
+    { group: '编辑', keys: '变速工具下', desc: '点空白 = 加变速点 · 拖标记 = 换小节 · 右键扫掉；数值在右侧「变速」里改' },
     { group: '编辑', keys: 'Delete / Backspace', desc: '删除选中；选中了带子的一段时改为断开那段连接' },
     { group: '编辑', keys: '方向键（Shift 加速）', desc: '微调位置；按住 Alt 拖动 = 不吸附' },
     { group: '编辑', keys: 'Ctrl + Z / Ctrl + Shift + Z', desc: '撤销 / 重做' },
@@ -40,5 +42,5 @@ export const KEY_HINTS: KeyHint[] = [
     { group: '视图', keys: 'Home / End', desc: '跳到曲首 / 最后一个音符' },
 
     { group: '文件', keys: 'Ctrl + S', desc: '保存（其它改动 3 秒自动保存，改 BPM/起始时间是立即保存）' },
-    { group: '文件', keys: '?', desc: '开关这个面板' },
+    { group: '文件', keys: '?', desc: '打开 / 关闭操作指南（右上角「操作说明」同效）' },
 ];

@@ -17,8 +17,11 @@ const auth = useAuthStore();
 
 /** 自制谱板块：发帖 = 去做一份自制谱（发布时会自动在本板块生成帖子），不走普通发帖 */
 const isSelfmade = computed(() => route.params.slug === 'selfmade');
+/** 华容道板块：发帖 = 去华容道页自定义一关并发布 */
+const isPuzzle = computed(() => route.params.slug === 'puzzle');
 function onCompose(): void {
     if (isSelfmade.value) void router.push('/community/selfmade/new');
+    else if (isPuzzle.value) void router.push({ path: '/game/puzzle', query: { custom: '1' } });
     else void router.push({ path: '/community/forum/new', query: { board: String(route.params.slug) } });
 }
 
@@ -84,7 +87,7 @@ onMounted(() => void load());
                 :disabled="board?.locked"
                 @click="onCompose"
             >
-                <NavIcon name="plus" :size="15" /> {{ isSelfmade ? '制作自制谱' : '发帖' }}
+                <NavIcon name="plus" :size="15" /> {{ isSelfmade ? '制作自制谱' : isPuzzle ? '创建关卡' : '发帖' }}
             </BaseButton>
         </div>
 

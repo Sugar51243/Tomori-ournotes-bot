@@ -12,15 +12,19 @@ import { forumRouter } from './forumRoutes';
 import { forumMediaRouter } from './forumMediaRoutes';
 import { searchRouter } from './searchRoutes';
 import { chartRouter } from './chartRoutes';
+import { puzzleRouter } from './puzzleRoutes';
 import { gameAccountRouter } from './gameAccountRoutes';
 import { botRouter } from './botRoutes';
 import { adminRouter } from './adminRoutes';
 import { healthRouter } from './healthRoutes';
+import { usageRouter } from './usageRoutes';
 
 /** 全部业务路由挂到 /api 下 */
 export const apiRouter = Router();
 
 apiRouter.use('/health', healthRouter);
+// 网页使用统计: 前端页面访问上报(接口请求计数在 app.ts 的中间件里)
+apiRouter.use('/usage', usageRouter);
 apiRouter.use('/auth', authRouter);
 // 头像不放 /auth 下面: 它不需要登录, 前缀放在一起容易让人以为要走鉴权
 apiRouter.use('/avatars', avatarRouter);
@@ -40,6 +44,8 @@ apiRouter.use('/forum', forumRouter);
 apiRouter.use('/search', searchRouter);
 // 谱面: 歌曲列表 / 官方谱面原数据 / 上游音频 / 自制谱草稿与发布
 apiRouter.use('/charts', chartRouter);
+// 华容道关卡: 发布到论坛 / 按关卡或帖子查询
+apiRouter.use('/puzzles', puzzleRouter);
 // 游戏账号包导入: 主数据 bundle / 导入结果 / 可见性与绑定
 apiRouter.use('/game-accounts', gameAccountRouter);
 // 反向给 bot 用: 按玩家 ID 查账号包 / 分类明细 / 绑定码兑换(X-Bot-Token 鉴权, 未配置则 404)

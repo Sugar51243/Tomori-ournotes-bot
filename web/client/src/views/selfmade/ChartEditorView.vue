@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { customChartApi, downloadChartJson, probeAudio } from '@/api/chart';
+import { chartApi, customChartApi, downloadChartJson, probeAudio } from '@/api/chart';
 import { ApiError } from '@/api/http';
 import { useToastStore } from '@/stores/toast';
 import { useDirtyGuard } from '@/composables/useDirtyGuard';
 import { useAuthStore } from '@/stores/auth';
 import { fileToCoverDataUrl } from '@/utils/image';
-import { CHART_DIFFICULTIES, DIFFICULTY_LABELS, CHART_OPS, type ChartDifficulty, type CustomChartDetail } from '@/types/chart';
+import { downloadText } from '@/utils/download';
+import {
+    CHART_DIFFICULTIES,
+    DIFFICULTY_LABELS,
+    CHART_OPS,
+    type ChartDifficulty,
+    type CustomChartDetail,
+    type SongDetail,
+} from '@/types/chart';
 import { OP_TOOLBAR, PRIMARY_BRUSHES, bpmPointsOf, clampNum, ensureEngineFields, sigPointsOf } from '@/components/editor/chartMath';
 import { KEY_HINTS } from '@/components/editor/keys';
 import { useChartEditor, type ChartEditor } from '@/components/editor/useChartEditor';
@@ -24,9 +32,20 @@ import SonolusCompat from '@/components/editor/SonolusCompat.vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import BaseTabs from '@/components/ui/BaseTabs.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
+import Modal from '@/components/ui/Modal.vue';
 import StateBlock from '@/components/ui/StateBlock.vue';
 import NavIcon from '@/components/layout/NavIcon.vue';
+import NoteBrushIcon from '@/components/editor/NoteBrushIcon.vue';
 import ChartStage from '@/components/chart/ChartStage.vue';
+import ChartImagePreview from '@/components/chart/ChartImagePreview.vue';
+import {
+    IMPORT_FORMAT_LABELS,
+    parseChartFile,
+    projectToHaneokaSS,
+    toHaneokaProject,
+    type ChartExportMeta,
+    type ChartImportResult,
+} from '@/components/chart/haneokaFormat';
 
 /**
  * 自制谱编辑器。左边画布、右边属性面板、下面试听条。
@@ -99,7 +118,8 @@ const audioBar = ref<{ toggle: () => void } | null>(null);
 const canvasRef = ref<{ fit: () => void } | null>(null);
 const confirmPublish = ref(false);
 const confirmClear = ref(false);
-const shortcutsOpen = ref(false);
+/** 操作指南（含快捷键 / 画笔图例 / 快速上手） */
+const guideOpen = ref(false);
 /** 操作反馈（被拒绝的放置、量化结果…）：2.5 秒后自动消失 */
 const actionHint = ref('');
 let hintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -339,12 +359,186 @@ async function publish(): Promise<void> {
     }
 }
 
+const exportMenu = ref<HTMLDetailsElement | null>(null);
+const chartFileInput = ref<HTMLInputElement | null>(null);
+const pendingImport = ref<{ fileName: string; result: ChartImportResult } | null>(null);
+
+function closeExportMenu(): void {
+    exportMenu.value?.removeAttribute('open');
+}
+
+function safeSongFileBase(): string {
+    const d = detail.value;
+    if (!d) return 'chart';
+    return (d.songTitle || d.title || 'chart').replace(/[\\/:*?"<>|]/g, '_');
+}
+
+function exportMetaOf(): ChartExportMeta | null {
+    const d = detail.value;
+    if (!d) return null;
+    return {
+        title: d.title,
+        artist: imageArtist.value,
+        charter: d.author.nickname,
+        difficulty: d.difficulty,
+        level: d.displayLevel !== undefined && d.displayLevel !== null ? String(d.displayLevel) : '',
+    };
+}
+
 function downloadJson(): void {
     const c = ed.value?.chart.value;
     if (!c || !detail.value) return;
     const safe = (detail.value.songTitle || 'chart').replace(/[\\/:*?"<>|]/g, '_');
     downloadChartJson(c, `${safe}_${detail.value.difficulty}_自制`);
+    closeExportMenu();
 }
+
+/** 导出为 haneoka 谱面编辑器可读的工程文件（「从本地载入」直接打开） */
+function downloadHaneokaProject(): void {
+    const c = ed.value?.chart.value;
+    const meta = exportMetaOf();
+    const d = detail.value;
+    if (!c || !meta || !d) return;
+    const project = toHaneokaProject(c, meta);
+    downloadText(JSON.stringify(project, null, 2), `${safeSongFileBase()}_${d.difficulty}_haneoka工程.json`, 'application/json');
+    toast.success('已导出 Haneoka 工程（haneoka 编辑器「从本地载入」可直接打开）');
+    closeExportMenu();
+}
+
+/** 导出为 haneoka 的 Our Notes / SS 交换格式 */
+function downloadHaneokaSS(): void {
+    const c = ed.value?.chart.value;
+    const meta = exportMetaOf();
+    const d = detail.value;
+    if (!c || !meta || !d) return;
+    const ss = projectToHaneokaSS(toHaneokaProject(c, meta));
+    downloadText(JSON.stringify(ss, null, 2), `${safeSongFileBase()}_${d.difficulty}_ss.json`, 'application/json');
+    toast.success('已导出 Our Notes / SS 文件');
+    closeExportMenu();
+}
+
+async function pickChartFile(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 30 * 1024 * 1024) {
+        toast.warn('文件太大了（最多 30MB）');
+        return;
+    }
+    try {
+        const text = await file.text();
+        const result = parseChartFile(text);
+        pendingImport.value = { fileName: file.name, result };
+    } catch (err) {
+        toast.error(err instanceof Error ? err.message : '读取谱面文件失败');
+    }
+}
+
+const importSummary = computed(() => {
+    const p = pendingImport.value;
+    if (!p) return '';
+    const r = p.result;
+    const judged = r.chart.judgementNoteCount ?? r.chart.notes.filter(n => n.judgement !== false).length;
+    const lines = r.chart.lines?.length ?? 0;
+    const m = r.meta;
+    const metaBits = [
+        m?.title ? `标题「${m.title}」` : '',
+        m?.difficulty ? `难度 ${m.difficulty.toUpperCase()}` : '',
+        m?.level ? `Lv.${m.level}` : '',
+    ]
+        .filter(Boolean)
+        .join('、');
+    const warn = r.warnings.length ? ` 注意：${r.warnings.slice(0, 3).join('；')}。` : '';
+    return (
+        `将用「${p.fileName}」（${IMPORT_FORMAT_LABELS[r.format]}，${judged} 个判定音符 / ${lines} 条长条）替换当前谱面的音符与时间轴。` +
+        (metaBits ? ` 文件信息：${metaBits}（标题与难度等级会同步到谱面信息）。` : '') +
+        warn +
+        ' 导入后可用 Ctrl+Z 撤销。'
+    );
+});
+
+function applyImport(): void {
+    const p = pendingImport.value;
+    const editor = ed.value;
+    pendingImport.value = null;
+    if (!p || !editor) return;
+    editor.replaceChart(p.result.chart);
+    syncChartJson();
+    syncTimepoints();
+    topTab.value = 'edit';
+    void applyImportedMeta(p.result.meta);
+}
+
+async function applyImportedMeta(meta?: Partial<ChartExportMeta>): Promise<void> {
+    const d = detail.value;
+    if (!d || !meta) return;
+    const patch: { title?: string; displayLevel?: number | null } = {};
+    const title = typeof meta.title === 'string' ? meta.title.trim().slice(0, 120) : '';
+    if (title && title !== d.title) patch.title = title;
+    const lvlRaw = meta.level !== undefined && meta.level !== null ? String(meta.level).trim() : '';
+    if (lvlRaw !== '') {
+        const lv = Number(lvlRaw);
+        if (Number.isFinite(lv)) {
+            const clamped = Math.max(0, Math.min(99, Math.round(lv)));
+            if (clamped !== (d.displayLevel ?? null)) patch.displayLevel = clamped;
+        }
+    }
+    if (!Object.keys(patch).length) return;
+    const ok = await patchMeta(patch, {
+        okMsg: '已同步导入文件里的标题 / 难度等级',
+        errMsg: '谱面已导入，但标题 / 等级保存失败（可以手动改）',
+    });
+    if (ok && detail.value) {
+        if (patch.title !== undefined) titleDraft.value = detail.value.title;
+        if ('displayLevel' in patch) levelDraft.value = detail.value.displayLevel ?? '';
+    }
+}
+
+// ---- 谱面图片预览用到的曲目信息（官方封面 / 时长 / 乐队名） ----
+const songInfo = ref<SongDetail | null>(null);
+let songInfoLoading = false;
+async function ensureSongInfo(): Promise<void> {
+    if (songInfo.value || songInfoLoading || !detail.value) return;
+    songInfoLoading = true;
+    const musicId = detail.value.musicId;
+    try {
+        // 服务端的歌曲查询必须带区服（不传会 400）；自制谱不存区服，统一查日服拿封面/乐队名/时长
+        const res = await chartApi.song(musicId, 'jp');
+        if (detail.value?.musicId === musicId) songInfo.value = res.song;
+    } catch {
+        /* 拿不到曲目信息不影响渲染（封面/时长用兜底） */
+    } finally {
+        songInfoLoading = false;
+    }
+}
+
+const imageArtist = computed(() => {
+    const d = detail.value;
+    if (!d) return '';
+    if (d.origin === 'standalone') return d.songArtist || d.songTitle || '';
+    return songInfo.value?.bandName || d.songArtist || d.songTitle || '';
+});
+const imageAuthor = computed(() => {
+    const d = detail.value;
+    if (!d) return '';
+    const lines = [`谱师：${d.author.nickname}`];
+    if (d.songTitle) lines.push(`原曲：${d.songTitle}${d.songArtist ? ` · ${d.songArtist}` : ''}`);
+    return lines.join('\n');
+});
+const imageCoverUrl = computed(() => detail.value?.coverUrl || songInfo.value?.jacketUrl || null);
+const imageDurationMs = computed(() => {
+    const d = detail.value;
+    if (!d) return 0;
+    if (d.audio.durationMs && d.audio.durationMs > 0) return d.audio.durationMs;
+    if (songInfo.value?.durationMs && songInfo.value.durationMs > 0) return songInfo.value.durationMs;
+    return Math.max(1000, (ed.value?.chart.value.lastNoteTimeMs ?? 0) + 1000);
+});
+const imageFileName = computed(() => {
+    const d = detail.value;
+    if (!d) return 'chart';
+    return `${safeSongFileBase()}_${d.difficulty}`;
+});
 
 // ---------------- 音源 ----------------
 
@@ -573,6 +767,8 @@ const keyHintGroups = computed(() => {
 });
 
 function onKey(e: KeyboardEvent): void {
+    // 指南/对话框开着时不抢键（Modal 自己处理 Esc 与焦点陷阱）
+    if (guideOpen.value) return;
     const target = e.target as HTMLElement;
     const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable;
     if (typing) return;
@@ -630,13 +826,12 @@ function onKey(e: KeyboardEvent): void {
         return;
     }
     if (e.key === 'Escape') {
-        if (shortcutsOpen.value) shortcutsOpen.value = false;
-        else editor.setSelection([]);
+        editor.setSelection([]);
         return;
     }
     if (e.key === '?' || e.key === '/') {
         e.preventDefault();
-        shortcutsOpen.value = !shortcutsOpen.value;
+        guideOpen.value = !guideOpen.value;
         return;
     }
     if (e.key === 'Home') {
@@ -747,8 +942,11 @@ useDirtyGuard({
     },
 });
 
-/** 顶部横向分页：谱面编辑 / 播放器预览 / 谱面信息 */
-const topTab = ref<'edit' | 'preview' | 'info'>('edit');
+/** 顶部横向分页：谱面编辑 / 播放器预览 / 谱面图片 / 谱面信息 */
+const topTab = ref<'edit' | 'preview' | 'image' | 'info'>('edit');
+watch(topTab, t => {
+    if (t === 'image') void ensureSongInfo();
+});
 </script>
 
 <template>
@@ -779,16 +977,41 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
 
                 <span class="spacer" />
                 <input ref="fileInput" type="file" accept="audio/mpeg,.mp3" class="sr-only" @change="pickAudio" />
-                <BaseButton size="sm" @click="downloadJson"><NavIcon name="external" :size="14" /> 导出</BaseButton>
-                <BaseButton size="sm" @click="topTab = 'preview'"><NavIcon name="chart" :size="14" /> 播放器预览</BaseButton>
-                <BaseButton size="sm" :loading="ed.saveState.value.status === 'saving'" @click="saveNow">保存</BaseButton>
-                <BaseButton v-if="detail.status === 'draft'" size="sm" variant="primary" :loading="publishing" @click="confirmPublish = true">
-                    发布
+                <input ref="chartFileInput" type="file" accept=".json,.ss,.txt,application/json" class="sr-only" @change="pickChartFile" />
+                <BaseButton size="sm" @click="guideOpen = true" title="操作指南与快捷键（?）"><NavIcon name="help" :size="14" /> 操作说明</BaseButton>
+                <BaseButton
+                    size="sm"
+                    title="从 haneoka 工程 / Our Notes / SS / 本站谱面 JSON 导入并替换当前谱面"
+                    @click="chartFileInput?.click()"
+                >
+                    <NavIcon name="upload" :size="14" /> 导入
                 </BaseButton>
-                <RouterLink v-else :to="`/community/selfmade/${detail.id}`"><BaseButton size="sm">查看详情</BaseButton></RouterLink>
+                <details ref="exportMenu" class="export-menu">
+                    <summary class="export-btn" title="导出当前谱面"><NavIcon name="download" :size="14" /> 导出 <NavIcon name="down" :size="12" /></summary>
+                    <div class="export-list">
+                        <button type="button" @click="downloadJson">
+                            <b>谱面 JSON</b>
+                            <span>本站 / 游戏原格式 nnnotes.live-score/1</span>
+                        </button>
+                        <button type="button" @click="downloadHaneokaProject">
+                            <b>Haneoka 工程</b>
+                            <span>haneoka 谱面编辑器「从本地载入」可读</span>
+                        </button>
+                        <button type="button" @click="downloadHaneokaSS">
+                            <b>Haneoka SS</b>
+                            <span>Our Notes / SS 交换格式</span>
+                        </button>
+                    </div>
+                </details>
+                <BaseButton size="sm" @click="topTab = 'preview'"><NavIcon name="chart" :size="14" /> 播放器预览</BaseButton>
+                <BaseButton size="sm" :loading="ed.saveState.value.status === 'saving'" @click="saveNow"><NavIcon name="save" :size="14" /> 保存</BaseButton>
+                <BaseButton v-if="detail.status === 'draft'" size="sm" variant="primary" :loading="publishing" @click="confirmPublish = true">
+                    <NavIcon name="send" :size="14" /> 发布
+                </BaseButton>
+                <RouterLink v-else :to="`/community/selfmade/${detail.id}`"><BaseButton size="sm"><NavIcon name="eye" :size="14" /> 查看详情</BaseButton></RouterLink>
             </header>
 
-            <!-- 顶部分页：谱面编辑 / 播放器预览 / 谱面信息 -->
+            <!-- 顶部分页：谱面编辑 / 播放器预览 / 谱面图片 / 谱面信息 -->
             <Transition name="fade">
                 <div v-if="actionHint" class="page-hint">{{ actionHint }}</div>
             </Transition>
@@ -799,6 +1022,9 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                 </button>
                 <button class="pt" :class="{ on: topTab === 'preview' }" @click="topTab = 'preview'">
                     <NavIcon name="chart" :size="15" /> 播放器预览
+                </button>
+                <button class="pt" :class="{ on: topTab === 'image' }" @click="topTab = 'image'">
+                    <NavIcon name="image" :size="15" /> 谱面图片
                 </button>
                 <button class="pt" :class="{ on: topTab === 'info' }" @click="topTab = 'info'">
                     <NavIcon name="info" :size="15" /> 谱面信息
@@ -812,13 +1038,13 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
             <div v-if="ed.saveState.value.status === 'conflict'" class="banner warn">
                 <span>{{ ed.saveState.value.message }} —— 为避免覆盖别人的改动，自动保存已暂停。</span>
                 <span class="row-wrap">
-                    <BaseButton size="sm" :loading="reloading" @click="reloadDiscarding">重新载入（丢弃本地改动）</BaseButton>
-                    <BaseButton size="sm" @click="saveNow()">再试一次保存</BaseButton>
+                    <BaseButton size="sm" :loading="reloading" @click="reloadDiscarding"><NavIcon name="refresh" :size="14" /> 重新载入（丢弃本地改动）</BaseButton>
+                    <BaseButton size="sm" @click="saveNow()"><NavIcon name="save" :size="14" /> 再试一次保存</BaseButton>
                 </span>
             </div>
             <div v-if="ed.saveState.value.status === 'error'" class="banner error">
                 <span>{{ ed.saveState.value.message }}</span>
-                <BaseButton size="sm" @click="saveNow()">重试保存</BaseButton>
+                <BaseButton size="sm" @click="saveNow()"><NavIcon name="refresh" :size="14" /> 重试保存</BaseButton>
             </div>
 
             <div v-if="topTab === 'edit'" class="workspace">
@@ -828,6 +1054,8 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                         :waveform-loading="waveform.loading.value"
                         :skin-loading="skin.loading.value"
                         :skin-unavailable="skin.unavailable.value"
+                        :skin="skin.pack.value"
+                        :skin-image="skin.atlas.value"
                         @clear="confirmClear = true"
                     />
                     <div class="canvas-wrap">
@@ -840,24 +1068,14 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                             @seek="seek"
                             @timing="saveAfterTimingEdit"
                         />
-                        <div v-if="shortcutsOpen" class="shortcuts">
-                            <div class="sc-head">
-                                <b>操作与快捷键</b>
-                                <button class="sc-close" @click="shortcutsOpen = false">×</button>
-                            </div>
-                            <!-- 由 keys.ts 的同一份表渲染，跟实现不会漂移 -->
-                            <template v-for="(items, group) in keyHintGroups" :key="group">
-                                <div class="sc-group">{{ group }}</div>
-                                <ul>
-                                    <li v-for="h in items" :key="h.keys + h.desc">
-                                        <kbd>{{ h.keys }}</kbd>
-                                        <span>{{ h.desc }}</span>
-                                    </li>
-                                </ul>
-                            </template>
-                            <p class="xs mute-2 sc-tip">
-                                带控制键的组合（Ctrl/Shift/Alt）不会在输入框里抢键；打字时所有快捷键都让路。
-                            </p>
+                        <!-- 空谱提示：不知道第一笔从哪下手时给一句引导 -->
+                        <div v-if="!ed.chart.value.notes.length" class="empty-hint">
+                            <NavIcon name="edit" :size="22" />
+                            <b>画布还是空的</b>
+                            <span>
+                                选一个画笔（单键 / 划键 / 连线点…），在画布上点一下放置音符；按住横向拖动可以控制宽度。
+                                按 <kbd>?</kbd> 或右上角「操作说明」查看完整指南；也可以在右上角「导入」读入 haneoka 工程 / SS 文件。
+                            </span>
                         </div>
                     </div>
                     <AudioBar
@@ -891,17 +1109,37 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                 <div class="preview-head">
                     <h2 class="card-title">用游戏播放器预览</h2>
                     <div class="row-wrap">
-                        <BaseButton size="sm" @click="saveNow()">保存并重载</BaseButton>
-                        <BaseButton size="sm" @click="reloadPreview()">重新加载</BaseButton>
+                        <BaseButton size="sm" @click="saveNow()"><NavIcon name="save" :size="14" /> 保存并重载</BaseButton>
+                        <BaseButton size="sm" @click="reloadPreview()"><NavIcon name="refresh" :size="14" /> 重新加载</BaseButton>
                     </div>
                 </div>
                 <p class="xs mute-2">
-                    播放器播的是**已保存**的版本：刚改完先点「保存并重载」。首次加载要拉约 40MB 场景/音符素材（之后各曲共享、走浏览器缓存）。
+                    播放器播的是<strong>已保存</strong>的版本：刚改完先点「保存并重载」。首次加载要拉约 40MB 场景/音符素材（之后各曲共享、走浏览器缓存）。
                 </p>
                 <!-- 限宽：免得舞台把播放条挤出屏幕（小窗口下会以为"用不了"） -->
                 <div class="preview-stage">
                     <ChartStage :key="previewKey" :src="previewSrc" :cache-key="detail.updatedAt" />
                 </div>
+            </section>
+
+            <!-- 谱面图片：本地渲染整张谱面图，图片自适应预览区，可下载 PNG -->
+            <section v-else-if="topTab === 'image'" class="preview image-tab">
+                <div class="preview-head">
+                    <h2 class="card-title">谱面图片预览（本地渲染）</h2>
+                </div>
+                <ChartImagePreview
+                    :chart="ed.chart.value"
+                    :revision="ed.dirty.value"
+                    :music-id="detail.musicId"
+                    :difficulty="detail.difficulty"
+                    :title="detail.title"
+                    :artist="imageArtist"
+                    :author="imageAuthor"
+                    :level="detail.displayLevel ?? null"
+                    :cover-url="imageCoverUrl"
+                    :duration-ms="imageDurationMs"
+                    :file-name="imageFileName"
+                />
             </section>
 
             <!-- 谱面信息：曲目设置 / 音源 / 谱面级 JSON / 操作码对照 -->
@@ -990,7 +1228,7 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                             对不齐音源时调它。多段变速在下面的 JSON（bpmChanges）里改。
                         </p>
                         <div v-if="ed.bpmTouched.value || ed.startTouched.value" class="row-wrap">
-                            <BaseButton size="sm" @click="ed.resetTiming()">恢复识别值</BaseButton>
+                            <BaseButton size="sm" @click="ed.resetTiming()"><NavIcon name="undo" :size="14" /> 恢复识别值</BaseButton>
                         </div>
                     </div>
 
@@ -1006,9 +1244,11 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                                 <div v-for="(p, i) in bpmDraft" :key="`b${i}`" class="tp-row">
                                     <input v-model.number="p.bar" type="number" min="0" title="小节" />
                                     <input v-model.number="p.bpm" type="number" min="1" max="1000" title="BPM" />
-                                    <button class="q" :disabled="i === 0" title="删掉这个变速点" @click="bpmDraft.splice(i, 1)">×</button>
+                                    <button class="q sq" :disabled="i === 0" title="删掉这个变速点" @click="bpmDraft.splice(i, 1)">
+                                        <NavIcon name="close" :size="12" />
+                                    </button>
                                 </div>
-                                <button class="q" @click="addBpmPoint">+ 加变速点</button>
+                                <button class="q add" @click="addBpmPoint"><NavIcon name="plus" :size="12" /> 加变速点</button>
                             </div>
                             <div class="tp-col">
                                 <div class="xs muted">拍号</div>
@@ -1017,14 +1257,16 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                                     <input v-model.number="p.numerator" type="number" min="1" max="64" title="每小节几拍" />
                                     <span class="xs">/</span>
                                     <input v-model.number="p.denominator" type="number" min="1" max="32" title="以几分音符为一拍" />
-                                    <button class="q" :disabled="i === 0" title="删掉这段拍号" @click="sigDraft.splice(i, 1)">×</button>
+                                    <button class="q sq" :disabled="i === 0" title="删掉这段拍号" @click="sigDraft.splice(i, 1)">
+                                        <NavIcon name="close" :size="12" />
+                                    </button>
                                 </div>
-                                <button class="q" @click="addSigPoint">+ 加拍号段</button>
+                                <button class="q add" @click="addSigPoint"><NavIcon name="plus" :size="12" /> 加拍号段</button>
                             </div>
                         </div>
                         <div class="row-wrap">
-                            <BaseButton size="sm" @click="applyTimepoints">应用</BaseButton>
-                            <BaseButton size="sm" @click="syncTimepoints">还原</BaseButton>
+                            <BaseButton size="sm" @click="applyTimepoints"><NavIcon name="check" :size="14" /> 应用</BaseButton>
+                            <BaseButton size="sm" @click="syncTimepoints"><NavIcon name="undo" :size="14" /> 还原</BaseButton>
                         </div>
                     </div>
 
@@ -1042,8 +1284,8 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                                 size="sm"
                                 :disabled="detail.audio.kind === 'upstream'"
                                 @click="useUpstreamAudio"
-                            >用官方音源</BaseButton>
-                            <BaseButton size="sm" :loading="uploading" @click="fileInput?.click()">上传 mp3</BaseButton>
+                            ><NavIcon name="music" :size="14" /> 用官方音源</BaseButton>
+                            <BaseButton size="sm" :loading="uploading" @click="fileInput?.click()"><NavIcon name="upload" :size="14" /> 上传 mp3</BaseButton>
                         </div>
                         <p class="xs mute-2">换音源后，用编辑器里的「偏移」把谱面与音频对齐。</p>
                     </div>
@@ -1062,9 +1304,9 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                         <img v-if="detail.coverUrl" class="cover-preview" :src="detail.coverUrl" alt="" />
                         <div class="row-wrap">
                             <BaseButton size="sm" :loading="coverUploading" @click="coverInput?.click()">
-                                {{ detail.coverUrl ? '换一张' : '上传封面' }}
+                                <NavIcon name="image" :size="14" /> {{ detail.coverUrl ? '换一张' : '上传封面' }}
                             </BaseButton>
-                            <BaseButton v-if="detail.coverUrl" size="sm" @click="clearCover">移除</BaseButton>
+                            <BaseButton v-if="detail.coverUrl" size="sm" @click="clearCover"><NavIcon name="trash" :size="14" /> 移除</BaseButton>
                             <input ref="coverInput" type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" @change="pickCover" />
                         </div>
                     </div>
@@ -1074,10 +1316,23 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                         <textarea v-model="chartJson" rows="10" class="mono json" spellcheck="false" />
                         <p v-if="jsonError" class="xs err">{{ jsonError }}</p>
                         <div class="row-wrap">
-                            <BaseButton size="sm" @click="applyChartJson">应用并重算时间</BaseButton>
-                            <BaseButton size="sm" @click="syncChartJson">还原</BaseButton>
+                            <BaseButton size="sm" @click="applyChartJson"><NavIcon name="check" :size="14" /> 应用并重算时间</BaseButton>
+                            <BaseButton size="sm" @click="syncChartJson"><NavIcon name="undo" :size="14" /> 还原</BaseButton>
                         </div>
                         <p class="xs mute-2">改 BPM / 拍号就在这里（bpmChanges / tickSegments）。应用后所有音符的时间会按新时间轴重算。</p>
+                    </div>
+
+                    <div class="card">
+                        <h3 class="sec">Haneoka 文件互通</h3>
+                        <p class="xs mute-2 fh-hint">
+                            可导出为 haneoka 谱面编辑器能直接打开的工程文件 / Our Notes / SS 文件；也可以从文件导入 haneoka 导出的工程或 SS
+                            （也会自动识别本站导出的谱面 JSON）。导入会替换当前音符与时间轴，可 Ctrl+Z 撤销。
+                        </p>
+                        <div class="row-wrap">
+                            <BaseButton size="sm" @click="downloadHaneokaProject"><NavIcon name="download" :size="14" /> 导出 Haneoka 工程</BaseButton>
+                            <BaseButton size="sm" @click="downloadHaneokaSS"><NavIcon name="download" :size="14" /> 导出 SS</BaseButton>
+                            <BaseButton size="sm" @click="chartFileInput?.click()"><NavIcon name="upload" :size="14" /> 从文件导入</BaseButton>
+                        </div>
                     </div>
 
                     <div class="card wide">
@@ -1091,6 +1346,66 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                     </div>
                 </div>
             </section>
+
+            <!-- 操作指南：快速上手 + 画笔图例 + 快捷键（? 键也能打开） -->
+            <Modal :open="guideOpen" title="操作指南" width="840px" @close="guideOpen = false">
+                <div class="guide">
+                    <header class="guide-head">
+                        <h3><NavIcon name="book" :size="18" /> 操作指南</h3>
+                    </header>
+
+                    <section class="guide-sec">
+                        <h4><NavIcon name="play" :size="15" /> 快速上手</h4>
+                        <ol class="steps">
+                            <li><b>对时间轴</b>：先在「谱面信息」页确认 BPM 与起始时间（对不齐音源时调「偏移」）。</li>
+                            <li><b>选画笔</b>：工具栏第一行点一个画笔（或按 <kbd>1</kbd>~<kbd>5</kbd> / <kbd>Q</kbd>~<kbd>T</kbd>），在画布上点一下放置音符；按住横向拖动决定占轨宽度。</li>
+                            <li><b>画长条</b>：用「长条」工具按住拖出一头一尾；点长条带子插中继节点，或在右侧「长条」页签里点「重算插值」批量铺路径点。</li>
+                            <li><b>试听与看效果</b>：<kbd>空格</kbd> 播放 / 暂停；底部音频条可开打击音与节拍器。「播放器预览」用游戏官方播放器看真实画面（播的是已保存版本）；「谱面图片」页签在本地渲染整张谱面图，可切换「适应宽度 / 原始尺寸」并下载 PNG。</li>
+                            <li><b>检查并发布</b>：右侧「校验」页签会列出错误和 Sonolus 兼容性；<kbd>Ctrl</kbd>+<kbd>S</kbd> 保存后点右上角「发布」。</li>
+                            <li><b>文件互通</b>：「导出」可导出本站 JSON、Haneoka 工程或 Our Notes / SS；右上角「导入」可读取 haneoka 导出的工程 / SS 文件替换当前谱面（可 Ctrl+Z 撤销）。</li>
+                        </ol>
+                    </section>
+
+                    <section class="guide-sec">
+                        <h4><NavIcon name="note" :size="15" /> 画笔与音符图例</h4>
+                        <ul class="legend">
+                            <li v-for="t in PRIMARY_BRUSHES" :key="t.op">
+                                <NoteBrushIcon :op="t.op" :skin="skin.pack.value" :skin-image="skin.atlas.value" :width="38" :height="24" />
+                                <span><b>{{ t.label }}</b>（{{ t.name }} · {{ t.op }}）— {{ t.hint }}</span>
+                            </li>
+                            <li>
+                                <NavIcon name="chart" :size="18" />
+                                <span><b>长条头 / 中继 / 尾</b> — 用「长条」工具拖出，或选中多个键后在右侧「长条」页签点「连成长条」。点一下已选中的键可以在形态链里循环切换。</span>
+                            </li>
+                        </ul>
+                        <p class="xs mute-2">
+                            画布固定为深色舞台，音符套用官方皮肤贴图（「显示 → 官方皮肤」可关掉改用色块）；
+                            「显示 → 辅助点」关掉时，隐藏点 / 路径点只以虚框标出。左侧色块是官方素材采样色（单键浅蓝、划键金/左绿/右粉、长条紫蓝、连线淡紫）。
+                        </p>
+                    </section>
+
+                    <section class="guide-sec">
+                        <h4><NavIcon name="keyboard" :size="15" /> 快捷键与鼠标操作</h4>
+                        <div class="key-groups">
+                            <!-- 由 keys.ts 的同一份表渲染，跟实现不会漂移 -->
+                            <template v-for="(items, group) in keyHintGroups" :key="group">
+                                <div class="key-group">
+                                    <div class="sc-group">{{ group }}</div>
+                                    <ul>
+                                        <li v-for="h in items" :key="h.keys + h.desc">
+                                            <kbd>{{ h.keys }}</kbd>
+                                            <span>{{ h.desc }}</span>
+                                        </li>
+                                    </ul>
+                                </div>
+                            </template>
+                        </div>
+                        <p class="xs mute-2 sc-tip">
+                            带控制键的组合（Ctrl/Shift/Alt）不会在输入框里抢键；打字时所有快捷键都让路。
+                        </p>
+                    </section>
+                </div>
+            </Modal>
 
             <ConfirmDialog
                 :open="confirmClear"
@@ -1110,6 +1425,15 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
                 :loading="publishing"
                 @confirm="publish"
                 @cancel="confirmPublish = false"
+            />
+
+            <ConfirmDialog
+                :open="!!pendingImport"
+                title="导入谱面文件"
+                :message="importSummary"
+                confirm-text="导入并替换"
+                @confirm="applyImport"
+                @cancel="pendingImport = null"
             />
         </template>
     </div>
@@ -1142,6 +1466,61 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
 .chip.conflict, .chip.error { color: var(--danger); }
 .chip.saved { color: var(--ok); }
 
+/* 导出格式下拉菜单（外观对齐 BaseButton size="sm"） */
+.export-menu { position: relative; }
+.export-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    height: 28px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    color: var(--text);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+}
+.export-btn::-webkit-details-marker { display: none; }
+.export-btn:hover, .export-menu[open] .export-btn { background: var(--bg-elev-3); }
+.export-list {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: var(--z-dropdown);
+    min-width: 250px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(6px);
+}
+.export-list button {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 6px 8px;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    text-align: left;
+    font-size: var(--text-xs);
+}
+.export-list button span { color: var(--text-mute); font-size: 11px; }
+.export-list button:hover { background: var(--bg-hover); }
+.fh-hint { line-height: 1.6; margin-bottom: var(--space-2); }
+
 /* 顶部横向分页 */
 .page-tabs {
     display: flex;
@@ -1167,6 +1546,49 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
 
 /* 谱面信息页 */
 .info-page { padding-top: var(--space-2); }
+/* 信息页里的表单控件统一走主题色（以前没写样式：深色主题下浏览器默认白底白字，几乎看不清） */
+.info-page input,
+.info-page select,
+.info-page textarea {
+    width: 100%;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    padding: 5px 8px;
+    font-size: var(--text-sm);
+}
+.info-page input:focus,
+.info-page select:focus,
+.info-page textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: var(--shadow-focus);
+}
+.info-page textarea { resize: vertical; }
+.tp-col .q,
+.tp-row .q {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 26px;
+    min-width: 26px;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-dim);
+    padding: 0 6px;
+    font-size: var(--text-xs);
+    white-space: nowrap;
+}
+.tp-col .q:hover:not(:disabled),
+.tp-row .q:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.tp-col .q:disabled,
+.tp-row .q:disabled { opacity: 0.4; cursor: not-allowed; }
+.tp-col .q.sq,
+.tp-row .q.sq { width: 26px; padding: 0; }
+.tp-col .q.add { align-self: flex-start; }
 .info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--space-3); align-items: start; }
 .info-grid .wide { grid-column: 1 / -1; }
 .sec { font-size: var(--text-sm); font-weight: 700; color: var(--text-dim); margin-bottom: var(--space-2); }
@@ -1178,7 +1600,7 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
 
 /* 时间点编辑 */
 .tp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); margin-bottom: var(--space-3); }
-.tp-col { display: flex; flex-direction: column; gap: 4px; }
+.tp-col { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .tp-row { display: flex; align-items: center; gap: 6px; }
 .tp-row input {
     width: 74px;
@@ -1242,25 +1664,26 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
     box-shadow: var(--shadow);
     pointer-events: none;
 }
-.shortcuts {
+/* 空谱提示：画布中央引导第一笔怎么下 */
+.empty-hint {
     position: absolute;
-    top: 34px;
-    left: 10px;
-    width: 330px;
-    max-height: 78%;
-    overflow-y: auto;
-    background: var(--bg-overlay);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    padding: var(--space-3);
-    font-size: var(--text-xs);
-    z-index: 5;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    text-align: center;
+    color: #c7cdea;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(11, 17, 41, 0.45), rgba(11, 17, 41, 0.1));
 }
-.sc-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.sc-close { background: none; border: 0; color: var(--text-mute); font-size: 16px; line-height: 1; }
-.shortcuts ul { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
-.shortcuts li { display: flex; gap: 6px; align-items: baseline; }
-.shortcuts kbd {
+.empty-hint b { font-size: var(--text-md); }
+.empty-hint span { max-width: 440px; font-size: var(--text-xs); line-height: 1.7; color: #9aa3cc; }
+.empty-hint kbd,
+.steps kbd,
+.key-group kbd {
     background: var(--bg-elev-3);
     border: 1px solid var(--border);
     border-radius: 4px;
@@ -1270,8 +1693,31 @@ const topTab = ref<'edit' | 'preview' | 'info'>('edit');
     white-space: nowrap;
     flex: none;
 }
-.sc-group { font-weight: 700; color: var(--accent); margin: 6px 0 3px; }
-.sc-tip { margin-top: 6px; border-top: 1px solid var(--border-subtle); padding-top: 5px; }
+
+/* 操作指南弹窗 */
+.guide { display: flex; flex-direction: column; gap: var(--space-4); }
+.guide-head { display: flex; align-items: center; justify-content: space-between; padding-right: 36px; }
+.guide-head h3 { display: flex; align-items: center; gap: 8px; font-size: var(--text-lg); }
+.guide-sec h4 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--text-sm);
+    color: var(--accent);
+    margin-bottom: var(--space-2);
+}
+.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 5px; font-size: var(--text-sm); color: var(--text-dim); }
+.steps li b { color: var(--text); }
+.legend { list-style: none; margin: 0 0 var(--space-2); padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--text-sm); color: var(--text-dim); }
+.legend li { display: flex; align-items: center; gap: 8px; }
+.legend li > :first-child { flex: none; width: 38px; display: flex; justify-content: center; }
+.legend li b { color: var(--text); }
+.key-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+@media (max-width: 640px) { .key-groups { grid-template-columns: 1fr; } }
+.key-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.key-group li { display: flex; gap: 6px; align-items: baseline; font-size: var(--text-xs); color: var(--text-dim); }
+.sc-group { font-weight: 700; color: var(--accent); margin: 4px 0; font-size: var(--text-xs); }
+.sc-tip { margin-top: 6px; border-top: 1px solid var(--border-subtle); padding-top: 6px; }
 .op-list { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; }
 .detected { background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; color: var(--text-dim); }
 .detected b { color: var(--accent-2); font-family: var(--font-mono); }

@@ -4,6 +4,7 @@ import { CHART_OPS, isComboOp, opLabel, opOf, type RawNote } from '@/types/chart
 import { clampNum } from './chartMath';
 import { noteTick, sigSegments } from './chartMath';
 import type { ChartEditor } from './useChartEditor';
+import NavIcon from '@/components/layout/NavIcon.vue';
 
 /**
  * 全属性面板。单选时逐字段编辑；多选时显示公共值、改动批量应用。
@@ -218,25 +219,25 @@ function applyRaw(): void {
             <details class="batch">
                 <summary class="batch-head xs">批量操作（对选中的 {{ notes.length }} 个）</summary>
                 <div class="quick">
-                    <button class="q" title="选中同类型的全部音符" @click="ed.selectSameOp()">同类型</button>
-                    <button class="q" title="选中轨道有重叠的全部音符" @click="ed.selectSameLane()">同轨道</button>
-                    <button class="q" title="左右镜像（轨道 0↔23）" @click="ed.mirrorSelection()">镜像</button>
+                    <button class="q" title="选中同类型的全部音符" @click="ed.selectSameOp()"><NavIcon name="list" :size="12" /> 同类型</button>
+                    <button class="q" title="选中轨道有重叠的全部音符" @click="ed.selectSameLane()"><NavIcon name="grid" :size="12" /> 同轨道</button>
+                    <button class="q" title="左右镜像（轨道 0↔23）" @click="ed.mirrorSelection()"><NavIcon name="flip" :size="12" /> 镜像</button>
                 </div>
                 <div class="quick">
                     <input v-model.number="shiftMs" class="mini-num" type="number" step="50" title="整体平移的毫秒数（正数往后）" />
-                    <button class="q" title="把选区整体平移这么多毫秒" @click="ed.shiftSelectionTime(Number(shiftMs) || 0)">平移</button>
+                    <button class="q" title="把选区整体平移这么多毫秒" @click="ed.shiftSelectionTime(Number(shiftMs) || 0)"><NavIcon name="hand" :size="12" /> 平移</button>
                     <input v-model.number="scaleFactor" class="mini-num" type="number" step="0.05" min="0.1" title="时间缩放倍率" />
-                    <button class="q" title="以选区最早音符为基准，把时间按倍率拉开/压缩" @click="ed.scaleSelectionTime(Number(scaleFactor) || 1)">缩放</button>
+                    <button class="q" title="以选区最早音符为基准，把时间按倍率拉开/压缩" @click="ed.scaleSelectionTime(Number(scaleFactor) || 1)"><NavIcon name="zoomIn" :size="12" /> 缩放</button>
                 </div>
             </details>
 
             <div class="actions">
-                <button class="mini-btn" @click="ed.copy()">复制</button>
-                <button class="mini-btn" @click="ed.duplicate()">原地复制</button>
+                <button class="mini-btn" @click="ed.copy()"><NavIcon name="copy" :size="12" /> 复制</button>
+                <button class="mini-btn" @click="ed.duplicate()"><NavIcon name="plus" :size="12" /> 原地复制</button>
                 <button v-if="!multi" class="mini-btn" title="选中同一时刻的全部音符（多押）" @click="first && ed.selectSameTime(first.id)">
-                    同时刻
+                    <NavIcon name="clock" :size="12" /> 同时刻
                 </button>
-                <button class="mini-btn danger" @click="ed.deleteSelection()">删除</button>
+                <button class="mini-btn danger" @click="ed.deleteSelection()"><NavIcon name="trash" :size="12" /> 删除</button>
             </div>
         </template>
 
@@ -291,6 +292,10 @@ input, select, textarea {
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
 .quick { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .q {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
     min-width: 26px;
     background: var(--bg-elev-2);
     border: 1px solid var(--border);
@@ -298,6 +303,7 @@ input, select, textarea {
     color: var(--text-dim);
     padding: 2px 6px;
     font-size: var(--text-xs);
+    white-space: nowrap;
 }
 .q:hover { color: var(--accent); border-color: var(--accent); }
 .q.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
@@ -321,19 +327,27 @@ input, select, textarea {
     font-size: var(--text-xs);
 }
 .readonly { color: var(--text-mute); }
-.checks { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.checks label { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); color: var(--text-dim); }
+/* 复选框排成等宽三列：以前 flex-wrap 会把「判定」「可见」挤成两行（"判 / 定"） */
+.checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 6px; }
+.checks label { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); color: var(--text-dim); white-space: nowrap; min-width: 0; }
+.checks input { width: auto; flex: none; }
 .adv { border-top: 1px solid var(--border-subtle); padding-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
 .adv summary { cursor: pointer; color: var(--text-mute); }
-.actions { display: flex; gap: var(--space-2); }
+.actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .mini-btn {
     flex: 1;
+    min-width: 62px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
     background: var(--bg-elev-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     color: var(--text-dim);
     padding: 4px;
     font-size: var(--text-xs);
+    white-space: nowrap;
 }
 .mini-btn:hover { color: var(--text); }
 .mini-btn.danger:hover { color: var(--danger); border-color: var(--danger); }

@@ -69,6 +69,7 @@ curl -X POST http://127.0.0.1:3004/v1/cutoff/ping \
 | `/v1/chat` | 沙盒聊天室 | web | `ensurePrivateRoom` `insertMessage` `listMessages` … |
 | `/v1/notices` | 网页公告 | web | `listNotices` `createNotice` `updateNotice` … |
 | `/v1/audit` | 管理审计 | web | `writeAudit` `listAudit` |
+| `/v1/usage` | 网页使用统计(按小时聚合的请求次数) | web | `record`(批量累加) `query`(按天/分项聚合) |
 | `/v1/songCache` | 曲名缓存 | web | `getCachedTitle` `putCachedTitles` |
 | `/v1/bindCodes` | bot 绑定码(网页签发/QQ 兑换) | web | `issueCode` `consumeCode`② |
 | `/v1/accounts` | 游戏账号包 | web + bot | `upsert` `findByPlayerId` `getDetailCategory` … |

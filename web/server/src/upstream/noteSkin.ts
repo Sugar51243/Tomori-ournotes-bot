@@ -44,6 +44,8 @@ export interface NoteSkinPack {
     arrows: Record<'Normal' | 'Left' | 'Right', Array<{ maxWidth: number; sprite: string }>>;
     /** 判定线/引导线颜色（取自皮肤定义） */
     guideColor?: string;
+    /** 单键中心纹样（TapNoteAsset._centerMarkSprite，宽单键上叠的半透明标记） */
+    tapDecoration?: string;
 }
 
 interface RawSprite {
@@ -158,8 +160,13 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
         return undefined;
     }
 
+    // 单键中心纹样（TapNoteAsset._centerMarkSprite）：宽单键上叠的官方标记
+    const tapUnit = json.TapNoteAsset as { _centerMarkSprite?: RawSprite } | undefined;
+    const tapDecoration = tapUnit?._centerMarkSprite?.sprite;
+
     // 只把用到的精灵发给前端
     const used = new Set<string>([...Object.values(bodies), ...Object.values(arrows).flatMap(list => list.map(a => a.sprite))]);
+    if (tapDecoration && defs.has(tapDecoration)) used.add(tapDecoration);
     const sprites: Record<string, SpriteRect> = {};
     for (const name of used) {
         const d = defs.get(name);
@@ -175,6 +182,7 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
         bodies,
         arrows,
         guideColor: colorOf(json.GuideLineColor),
+        tapDecoration: tapDecoration && defs.has(tapDecoration) ? tapDecoration : undefined,
     };
 }
 

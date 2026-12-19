@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import licenseApacheUrl from '@/deck/ournotes/LICENSE-APACHE?url';
+import licenseMitUrl from '@/deck/ournotes/LICENSE-MIT?url';
+import noticeUrl from '@/deck/ournotes/NOTICE.txt?url';
 import NavIcon from '@/components/layout/NavIcon.vue';
 
 /**
@@ -55,7 +58,8 @@ const GROUPS: CreditGroup[] = [
                 url: 'https://haneoka.org',
                 note:
                     '备用数据源：《BanG Dream! Our Notes》数据库。活动与曲榜排行、玩家档案查询与「乐曲分析」' +
-                    '（歌曲效率的另一套模型）。与 bdon 同批数据、由上游回退链自动切换；' +
+                    '（歌曲效率的另一套模型）；同时提供开放平台 API（Box 与绑定的游戏账号资料），' +
+                    '本站的「haneoka API」导入由用户在自己的浏览器里凭个人令牌直连读取。与 bdon 同批数据、由上游回退链自动切换；' +
                     '只访问发行数据集，不接超前内容',
             },
         ],
@@ -64,7 +68,8 @@ const GROUPS: CreditGroup[] = [
         title: '账号包格式与组卡算法',
         summary:
             '「从游戏账号包导入卡库」这件事本站没有从零摸索 —— 账号包的容器格式、解密方式、' +
-            '卡力公式与全量模型的各项加成，都是照着这个站点的实现读出来的。取包工具也由它发布。',
+            '卡力公式与全量模型的各项加成，都是照着这个站点的实现读出来的；' +
+            'Our Notes 1.3.1 起存档迁到应用私有目录后的读取与导出由 StarMoe Box 承担。',
         items: [
             {
                 label: 'on.tabsac.com · Our Notes 配队助手',
@@ -72,9 +77,51 @@ const GROUPS: CreditGroup[] = [
                 note: '账号包格式与解密、卡力公式、活动加成匹配、队伍综合力模型（含队长技能/类型链接/类型加成/偏好曲/T.G.W）',
             },
             {
-                label: '取包工具（电脑版 / 手机 App / 使用说明）',
-                url: 'https://on.tabsac.com/downloads/ournotes-%E5%8F%96%E5%8C%85%E5%B7%A5%E5%85%B7.zip',
-                note: '账号包的提取工具由该站发布，本站只外链、不转发也不修改。手机端 App 与使用说明在同目录下',
+                label: 'StarMoe Box（StarMoe-org/StarMoe-box）',
+                url: 'https://github.com/StarMoe-org/StarMoe-box',
+                note:
+                    'Our Notes 1.3.1 起在 Root 设备 / Android 虚拟机上读取本机存档的工具；' +
+                    '本站支持导入它导出的 JSON 备份，也能把账号包记录导出成同格式。' +
+                    '上传与授权指引见 bdon.moe/account/box/guide',
+            },
+        ],
+    },
+    {
+        title: '精确组卡引擎（ournotes-deck）',
+        summary:
+            '组卡器的「精确搜索」模式直接运行开源 Rust 引擎 ournotes-deck 编译出的 WebAssembly，' +
+            '不复刻评分公式：综合力、跳过分数、整场演出模拟、活动点数/挑战点数/道具与养成评估都由同一套引擎计算。',
+        items: [
+            {
+                label: 'StarMoe-org/ournotes-deck',
+                url: 'https://github.com/StarMoe-org/ournotes-deck',
+                note:
+                    '精确 Top-K 组卡搜索与游戏规则模型（MIT OR Apache-2.0）。本站随前端产物内置其 wasm/recommend ' +
+                    '在提交 9127cf23 上构建的引擎（源码与许可文本在 src/deck/ournotes/）；支持综合力/跳过/自由/Mission/' +
+                    'Battle/Arena/挑战/试炼演出、全部指标与组合指标、跨曲搜索与团队养成评估',
+            },
+            {
+                label: 'ournotes-deck 许可文本 · MIT',
+                url: licenseMitUrl,
+                note: '引擎的 MIT 许可原文（随本站前端产物一同发布）',
+            },
+            {
+                label: 'ournotes-deck 许可文本 · Apache-2.0',
+                url: licenseApacheUrl,
+                note: '引擎的 Apache-2.0 许可原文（随本站前端产物一同发布）',
+            },
+            {
+                label: 'ournotes-deck NOTICE',
+                url: noticeUrl,
+                note: '引擎的 NOTICE 原文（随本站前端产物一同发布）',
+            },
+            {
+                label: '歌曲数据发布（storage.bdon.moe/moenotes/music-data）',
+                url: 'https://storage.bdon.moe/moenotes/music-data/build.json',
+                note:
+                    '精确组卡所需的 nnnotes.deck-data/1 主数据与谱面快照及其 replay manifest；' +
+                    '本站服务端实时把 bdon metadata 主数据投影成 overlay 合并上去（以跟进新卡、新活动与 1.3.1 新表），' +
+                    '缺失的新谱面由 chart-site 的 nnnotes.live-score/1 谱面补齐',
             },
         ],
     },

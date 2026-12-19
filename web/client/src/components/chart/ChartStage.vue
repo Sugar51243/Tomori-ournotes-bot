@@ -6,6 +6,7 @@ import NavIcon from '@/components/layout/NavIcon.vue';
 import ChartQuickSettings from './ChartQuickSettings.vue';
 import type { PlayerLike } from './playerTypes';
 import { loadSavedSettings } from './liveSettingsStore';
+import { useMusicPlayerStore } from '@/stores/musicPlayer';
 
 /**
  * 谱面播放台 —— 直接驱动**官方的 `ournotes-player`**。
@@ -43,6 +44,8 @@ const props = withDefaults(
 const hostEl = ref<HTMLElement | null>(null);
 /** 播放器实例；类型来自运行时加载的模块，这里只当作外部对象用 */
 const player = shallowRef<PlayerLike | null>(null);
+/** 底部曲目音频播放器：谱面预览优先，预览一开始播放就暂停曲目音频 */
+const bgm = useMusicPlayerStore();
 
 const loading = ref(true);
 const ready = ref(false);
@@ -77,10 +80,17 @@ type PlayerModule = {
     };
 };
 
-/** 从 public 目录按原样加载播放器（不走打包器，保持"未修改的产物"） */
+/**
+ * 从 public 目录按原样加载播放器（不走打包器，保持"未修改的产物"）。
+ *
+ * 注意不能用 `import(/* @vite-ignore *\/ url)`：Vite 开发服务器会把 public 目录里的
+ * 文件当成源码模块来解析（报 "This file is in /public and will be copied as-is…" 500），
+ * 只有原生 `import()` 才会让浏览器直接从静态目录取。
+ */
 async function loadPlayerModule(): Promise<PlayerModule> {
     const url = '/vendor/ournotes-player/ournotes-player.element.min.js';
-    return (await import(/* @vite-ignore */ url)) as PlayerModule;
+    const nativeImport = new Function('u', 'return import(u)') as (u: string) => Promise<PlayerModule>;
+    return nativeImport(url);
 }
 
 /** 优先用外部给的 src（自制谱合成清单），否则按官方谱面拼上游地址 */
@@ -370,12 +380,22 @@ async function init(): Promise<void> {
                 timeupdate: (e: CustomEvent<{ time: number }>) => {
                     currentMs.value = e.detail.time;
                 },
-                play: () => (playing.value = true),
-                pause: () => (playing.value = false),
-                ended: () => (playing.value = false),
+                play: () => {
+                    playing.value = true;
+                    bgm.setPreviewPlaying(true);
+                },
+                pause: () => {
+                    playing.value = false;
+                    bgm.setPreviewPlaying(false);
+                },
+                ended: () => {
+                    playing.value = false;
+                    bgm.setPreviewPlaying(false);
+                },
                 error: (e: CustomEvent<{ error: unknown }>) => {
                     error.value = loadErrorText(e.detail?.error ?? e);
                     loading.value = false;
+                    bgm.setPreviewPlaying(false);
                     watchGlobalErrors(false);
                     void onLoadError();
                 },
@@ -423,11 +443,18 @@ async function togglePlay(): Promise<void> {
     started.value = true;
     notice.value = '';
     try {
-        if (playing.value) await p.pause();
-        else await p.play();
+        if (playing.value) {
+            await p.pause();
+            bgm.setPreviewPlaying(false);
+        } else {
+            // 谱面预览优先：在真正起播前先暂停底部播放器的曲目音频
+            bgm.setPreviewPlaying(true);
+            await p.play();
+        }
     } catch (e) {
         // 播放被拒（多为浏览器自动播放策略）：说出来，别让按钮看起来"点了没反应"
         notice.value = `播放失败：${describeError(e)}`;
+        bgm.setPreviewPlaying(playing.value);
     }
 }
 
@@ -475,6 +502,7 @@ async function teardown(): Promise<void> {
     player.value = null;
     ready.value = false;
     playing.value = false;
+    bgm.setPreviewPlaying(false);
     started.value = false;
     currentMs.value = 0;
     notice.value = '';
@@ -539,8 +567,8 @@ const loadPct = () => (progress.value.total > 0 ? Math.round((progress.value.loa
                 </p>
                 <p v-else class="hint xs">谱面资源取不到时无法播放；可以点下面的「重试」，或先检查网络</p>
                 <div class="acts">
-                    <button class="retry" @click="retry">重试</button>
-                    <button class="retry" @click="copyErrorInfo">{{ copied ? '已复制' : '复制错误信息' }}</button>
+                    <button class="retry" @click="retry"><NavIcon name="refresh" :size="13" /> 重试</button>
+                    <button class="retry" @click="copyErrorInfo"><NavIcon name="copy" :size="13" /> {{ copied ? '已复制' : '复制错误信息' }}</button>
                 </div>
             </div>
 
@@ -551,7 +579,7 @@ const loadPct = () => (progress.value.total > 0 ? Math.round((progress.value.loa
 
         <div class="controls">
             <button class="ctrl primary" :disabled="!ready" @click="togglePlay">
-                <NavIcon :name="playing ? 'lock' : 'send'" :size="16" />
+                <NavIcon :name="playing ? 'pause' : 'play'" :size="16" />
                 {{ playing ? '暂停' : '播放' }}
             </button>
 
@@ -580,7 +608,7 @@ const loadPct = () => (progress.value.total > 0 ? Math.round((progress.value.loa
 
         <p v-if="notice" class="notice xs">
             {{ notice }}
-            <button class="link" @click="retry">重建播放器</button>
+            <button class="link" @click="retry"><NavIcon name="refresh" :size="12" /> 重建播放器</button>
         </p>
 
         <!-- 显示设置：官方谱面与自制谱共用同一个组件，选项由播放器动态给出 -->
@@ -684,6 +712,9 @@ const loadPct = () => (progress.value.total > 0 ? Math.round((progress.value.loa
 }
 
 .retry {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     background: rgba(255, 255, 255, 0.12);
     border: 1px solid rgba(255, 255, 255, 0.35);
     border-radius: var(--radius);
@@ -706,7 +737,7 @@ const loadPct = () => (progress.value.total > 0 ? Math.round((progress.value.loa
     color: var(--warn);
     padding: 4px 8px;
 }
-.notice .link { background: none; border: 0; color: inherit; text-decoration: underline; font-size: inherit; }
+.notice .link { display: inline-flex; align-items: center; gap: 3px; background: none; border: 0; color: inherit; text-decoration: underline; font-size: inherit; }
 
 .credit { color: var(--text-mute); text-align: right; }
 .credit a { color: var(--text-mute); text-decoration: underline; }

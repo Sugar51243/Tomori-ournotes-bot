@@ -70,6 +70,7 @@ export const limits = {
     // 谱面保存要留出自动保存的量, 所以比 write 宽; 发布与上传各自独立计数
     chartSave: { scope: 'chart-save', windowMs: 60 * 1000, max: 60, message: '保存太频繁了，稍等一下' },
     chartPublish: { scope: 'chart-publish', windowMs: 60 * 1000, max: 10, message: '发布太频繁了，缓一缓再发' },
+    puzzlePublish: { scope: 'puzzle-publish', windowMs: 60 * 1000, max: 10, message: '发布太频繁了，缓一缓再发' },
     chartUpload: { scope: 'chart-upload', windowMs: 60 * 60 * 1000, max: 10, message: '上传音频太频繁了，稍后再试' },
     // 单独一个桶: 建一张自带音源的谱要传一次音频 + 一次封面, 共用 chartUpload 的配额会被吃掉一半
     chartCover: { scope: 'chart-cover', windowMs: 60 * 60 * 1000, max: 20, message: '上传封面太频繁了，稍后再试' },
@@ -86,6 +87,15 @@ export const limits = {
     gameAccountBundle: { scope: 'game-account-bundle', windowMs: 60 * 1000, max: 60, message: '请求太频繁了，稍等一下' },
     // 截图识别: 一张图一次请求(客户端逐张传), 一次导入可能十几张; 识别是 CPU 活, 给足但不放任
     recognition: { scope: 'game-account-recognition', windowMs: 60 * 60 * 1000, max: 120, message: '识别太频繁了，稍后再试' },
+    // StarMoe 云存档读取: 每次都要向开放平台下载一份几 MB 的 gzip, 还会占用对方的全局限流
+    starmoeSave: { scope: 'game-account-starmoe', windowMs: 60 * 1000, max: 10, message: '读取云端存档太频繁了，稍等一下' },
+    // 精确组卡: 运行时描述与代理 deck-data / 实时主数据 overlay / 缺失谱面补齐
+    deckRuntime: { scope: 'deck-runtime', windowMs: 60 * 1000, max: 60, message: '请求太频繁了，稍等一下' },
+    deckFile: { scope: 'deck-file', windowMs: 60 * 1000, max: 120, message: '请求太频繁了，稍等一下' },
+    deckMaster: { scope: 'deck-master', windowMs: 60 * 1000, max: 60, message: '请求太频繁了，稍等一下' },
+    deckCharts: { scope: 'deck-charts', windowMs: 60 * 1000, max: 60, message: '请求太频繁了，稍等一下' },
+    // 前端每次路由切换上报一次页面访问(游客也报), 正常浏览远低于这个数
+    pageview: { scope: 'pageview', windowMs: 60 * 1000, max: 120 },
 } as const;
 
 /** 供 /api/health 观测用 */

@@ -18,6 +18,8 @@ import { loadMasterBundle, text } from '@/accountPackage/master';
 import { masterLookups, type MasterLookups } from '@/accountPackage/analyze';
 import { bandSmallIconUrl, cardThumbUrl, characterIconUrl, supportThumbUrl } from '@/accountPackage/assets';
 import {
+    BAND_ITEM_LEVEL_CAP,
+    MAX_CHARACTER_RANK,
     bandItemLevelCap,
     draftCards,
     draftItems,
@@ -31,6 +33,7 @@ import {
     type AccountDraft,
     type DraftFlags,
 } from '@/accountPackage/edit';
+import { RARITY_OPTIONS, rarityLabel, rarityTone } from '@/accountPackage/labels';
 import type { MasterBundle } from '@/accountPackage/types';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import BaseField from '@/components/ui/BaseField.vue';
@@ -39,10 +42,10 @@ import StateBlock from '@/components/ui/StateBlock.vue';
 import EditorCardPicker from './EditorCardPicker.vue';
 
 /**
- * 卡库编辑器 —— 四个入口共用：
+ * 卡库编辑器 —— 几个入口共用：
  *  1. 手动添加（新建一条记录）
  *  2. 截图识别的校对
- *  3. haneoka JSON 导入的校对
+ *  3. haneoka API 导入的校对
  *  4. 编辑已有的导入记录
  *
  * 所有数值在**前端先按主数据校验一遍**（即时反馈），服务端保存时还会严格再校验一遍。
@@ -57,12 +60,18 @@ import EditorCardPicker from './EditorCardPicker.vue';
 const props = defineProps<{
     /** 编辑已有记录（给了它就不再需要 draft / server） */
     record?: GameAccountSummary | null;
-    /** 新记录的初始草稿（截图识别 / haneoka JSON / 存档预填） */
+    /** 新记录的初始草稿（截图识别 / haneoka API / 存档预填） */
     draft?: AccountDraft | null;
     /** 新记录没给草稿时用的服务器 */
     server?: ServerKey;
     /** 低置信 / 多图冲突的字段标记（截图识别会带） */
     flags?: DraftFlags | null;
+    /** 新建记录的游戏账号 UID（haneoka API 导入带已绑定的游戏账号；普通来源为 null） */
+    uid?: string | null;
+    /** 新建记录写入的来源包名（haneoka API 用 `haneoka-api`；普通来源为空） */
+    packageId?: string;
+    /** 锁定服务器（haneoka API 的服务器由游戏账号地区决定，编辑器里不让再改） */
+    lockServer?: boolean;
 }>();
 
 const emit = defineEmits<{ saved: [account: GameAccountSummary | null]; cancel: [] }>();
@@ -81,11 +90,11 @@ const flags = computed<DraftFlags>(() => props.flags ?? {});
 const isEdit = computed(() => !!props.record);
 
 /**
- * 玩家 ID 只对**账号包导入**的记录开放（gameUid 非空 = 存档里读得出游戏账号）；
- * 手动添加 / 截图识别 / haneoka JSON 没有可核对的账号身份，新建时也不给填
- * （新建落库本来就不带这个字段，以前那个输入框是白填的）。服务端同样会拒。
+ * 玩家 ID 只对**有可核对游戏账号**的记录开放：已有的记录看 gameUid，
+ * 新建时看 uid（haneoka API 游戏账号导入会带 UID）；手动 / 截图等没有账号身份，
+ * 新建时也不给填（服务端同样会拒）。
  */
-const canEditPlayerId = computed(() => !!props.record?.gameUid);
+const canEditPlayerId = computed(() => (props.record ? !!props.record.gameUid : !!props.uid));
 
 // ---------------------------------------------------------------- 载入
 
@@ -228,9 +237,7 @@ const filterBandItem = reactive({ band: 0 });
 
 const RARITY_FILTERS: Array<{ value: number; label: string }> = [
     { value: 0, label: '全部稀有度' },
-    { value: 4, label: 'SSR' },
-    { value: 3, label: 'SR' },
-    { value: 2, label: 'R' },
+    ...RARITY_OPTIONS,
 ];
 const TYPE_FILTERS: Array<{ value: number; label: string }> = [
     { value: 0, label: '全部属性' },
@@ -277,10 +284,24 @@ function matchesCardFilters(
 }
 
 const filteredMembers = computed(() =>
-    (form.value?.members ?? []).filter(([id]) => matchesCardFilters(lookups.value?.cardName(id) ?? '', id, cardMeta.value.get(id), filterMember))
+    (form.value?.members ?? []).filter(([id]) =>
+        matchesCardFilters(
+            `${lookups.value?.cardName(id) ?? ''} ${lookups.value?.cardCharacter(id) ?? ''}`,
+            id,
+            cardMeta.value.get(id),
+            filterMember
+        )
+    )
 );
 const filteredSupports = computed(() =>
-    (form.value?.supports ?? []).filter(([id]) => matchesCardFilters(lookups.value?.supportName(id) ?? '', id, supportMeta.value.get(id), filterSupport))
+    (form.value?.supports ?? []).filter(([id]) =>
+        matchesCardFilters(
+            `${lookups.value?.supportName(id) ?? ''} ${lookups.value?.supportCharacters(id) ?? ''}`,
+            id,
+            supportMeta.value.get(id),
+            filterSupport
+        )
+    )
 );
 const filteredRoles = computed(() => {
     const q = filterRole.q.trim().toLowerCase();
@@ -489,8 +510,8 @@ async function save(): Promise<void> {
             const res = await gameAccountApi.create({
                 player: {
                     name: playerName,
-                    uid: null,
-                    packageId: '',
+                    uid: props.uid ?? null,
+                    packageId: props.packageId ?? '',
                     server: f.server,
                     masterVersion: b.v,
                     tgwCardRank: f.tgwCardRank,
@@ -498,6 +519,7 @@ async function save(): Promise<void> {
                 cards: draftCards(f),
                 items: draftItems(f),
                 songs: { results: [], b25: { top: [], totalRating: 0 } },
+                ...(props.uid ? { playerId } : {}),
                 ...(label ? { label } : {}),
                 visibility: { ...f.visibility },
                 // 编辑器里手改的数据走与 PATCH 相同的严格校验（存档导入路径不经过这里）
@@ -523,8 +545,8 @@ const supportCapHint = (cardId: number, limitBreak: number): string => {
     const cap = bundle.value ? supportLevelCap(bundle.value, cardId, limitBreak) : 0;
     return cap > 0 ? `上限 ${cap}` : '';
 };
-const charRankMax = computed(() => (bundle.value ? maxCharacterRank(bundle.value) : 50));
-const bandItemCap = (id: number): number => (bundle.value ? bandItemLevelCap(bundle.value, id) : 50);
+const charRankMax = computed(() => (bundle.value ? maxCharacterRank(bundle.value) : MAX_CHARACTER_RANK));
+const bandItemCap = (id: number): number => (bundle.value ? bandItemLevelCap(bundle.value, id) : BAND_ITEM_LEVEL_CAP);
 
 const memberKey = (cardId: number): string => `member:${cardId}`;
 </script>
@@ -551,10 +573,13 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
             <section class="block">
                 <h4>玩家信息</h4>
                 <div class="field-grid">
-                    <BaseField v-if="!isEdit" label="所属服务器" hint="卡名/卡面/等级上限都按它查；选错了部分卡会标红">
+                    <BaseField v-if="!isEdit && !lockServer" label="所属服务器" hint="卡名/卡面/等级上限都按它查；选错了部分卡会标红">
                         <select :value="form.server" :disabled="saving" @change="changeServer(($event.target as HTMLSelectElement).value as ServerKey)">
                             <option v-for="s in SERVER_LIST" :key="s" :value="s">{{ SERVER_LABELS[s] }}</option>
                         </select>
+                    </BaseField>
+                    <BaseField v-else-if="!isEdit && lockServer" label="所属服务器" hint="由 haneoka 游戏账号的地区自动识别">
+                        <input :value="SERVER_LABELS[form.server]" type="text" disabled />
                     </BaseField>
                     <BaseField label="游戏昵称" hint="可以留空；公开主页与 bot 侧会显示它">
                         <input v-model="form.playerName" type="text" maxlength="64" placeholder="游戏里的名字" />
@@ -566,11 +591,11 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                     >
                         <input v-model="form.playerId" type="text" inputmode="numeric" maxlength="15" placeholder="例如 21991452251" />
                     </BaseField>
-                    <!-- 手动 / 截图 / haneoka 来源没有可核对的游戏账号：填了也无处可存（服务端会拒） -->
+                    <!-- 手动 / 截图等没有可核对的游戏账号：填了也无处可存（服务端会拒） -->
                     <BaseField
                         v-else
                         label="玩家 ID"
-                        hint="只有账号包导入的记录能填（手动 / 截图 / haneoka 没有可核对的游戏账号）。要按玩家 ID 查档或绑到 QQ，请导入一次账号包"
+                        hint="只有带游戏账号的来源（存档包 / haneoka API）能填；手动 / 截图等来源没有可核对的账号身份。要按玩家 ID 查档或绑到 QQ，请导入一次账号包"
                     >
                         <input :value="form.playerId || '未填'" type="text" disabled />
                     </BaseField>
@@ -586,7 +611,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                     <BaseSwitch v-model="form.visibility.cards" label="卡库" />
                     <BaseSwitch v-model="form.visibility.items" label="道具" />
                     <BaseSwitch v-model="form.visibility.songs" label="歌曲完成状态" />
-                    <span class="xs muted">手动/截图/JSON 来源没有成绩数据，歌曲默认关闭即可</span>
+                    <span class="xs muted">手动/截图/haneoka API 来源没有成绩数据，歌曲默认关闭即可</span>
                 </div>
             </section>
 
@@ -598,7 +623,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                 </header>
 
                 <div class="filters xs">
-                    <input v-model="filterMember.q" class="q" type="search" placeholder="搜卡名或 id" />
+                    <input v-model="filterMember.q" class="q" type="search" placeholder="搜卡名、角色或 id" />
                     <select v-model.number="filterMember.rarity"><option v-for="r in RARITY_FILTERS" :key="r.value" :value="r.value">{{ r.label }}</option></select>
                     <select v-model.number="filterMember.band"><option :value="0">全部乐团</option><option v-for="b in bandOptions" :key="b.value" :value="b.value">{{ b.label }}</option></select>
                     <select v-model.number="filterMember.character"><option :value="0">全部角色</option><option v-for="c in roleOptionsInBand(filterMember.band)" :key="c.value" :value="c.value">{{ c.label }}</option></select>
@@ -617,7 +642,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                     </label>
                     <label class="xs">觉醒
                         <select v-model="bulkMember.awakening" class="tiny">
-                            <option value="">—</option><option v-for="n in 5" :key="n" :value="String(n - 1)">{{ n - 1 }}</option>
+                            <option value="">—</option><option v-for="n in 5" :key="n" :value="String(n - 1)">{{ n }}</option>
                         </select>
                     </label>
                     <label class="xs">Live 技能
@@ -636,7 +661,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                 </div>
 
                 <p v-if="!form.members.length" class="muted small">
-                    还没有成员卡。点「添加成员卡」从卡库里选，或改用截图识别 / haneoka JSON 导入。
+                    还没有成员卡。点「添加成员卡」从卡库里选，或改用截图识别 / haneoka API 导入。
                 </p>
                 <p v-else-if="!filteredMembers.length" class="muted small">当前筛选没有匹配的成员卡。</p>
                 <div v-else class="rows">
@@ -655,7 +680,14 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                         <img v-if="lookups?.cardName(m[0])" class="thumb" :src="cardThumbUrl(form.server, m[0])" :alt="lookups?.cardName(m[0])" loading="lazy" />
                         <span v-else class="thumb thumb-miss">?</span>
                         <div class="what">
-                            <b>{{ lookups?.cardName(m[0]) || `未知成员卡 #${m[0]}` }}</b>
+                            <b>
+                                <span
+                                    v-if="lookups?.cardRarity(m[0])"
+                                    class="rarity"
+                                    :class="rarityTone(lookups?.cardRarity(m[0]) ?? 0)"
+                                >{{ rarityLabel(lookups?.cardRarity(m[0]) ?? 0) }}</span>
+                                {{ lookups?.cardName(m[0]) || `未知成员卡 #${m[0]}` }}
+                            </b>
                             <span class="xs muted">{{ lookups?.cardCharacter(m[0]) || '' }}</span>
                         </div>
                         <label class="cell">等级
@@ -669,7 +701,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                         </label>
                         <label class="cell">觉醒
                             <select v-model.number="m[3]" class="num">
-                                <option v-for="n in 5" :key="n" :value="n - 1">{{ n - 1 }}</option>
+                                <option v-for="n in 5" :key="n" :value="n - 1">{{ n }}</option>
                             </select>
                         </label>
                         <label class="cell">Live 技能
@@ -696,7 +728,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                 </header>
 
                 <div class="filters xs">
-                    <input v-model="filterSupport.q" class="q" type="search" placeholder="搜卡名或 id" />
+                    <input v-model="filterSupport.q" class="q" type="search" placeholder="搜卡名、角色或 id" />
                     <select v-model.number="filterSupport.rarity"><option v-for="r in RARITY_FILTERS" :key="r.value" :value="r.value">{{ r.label }}</option></select>
                     <select v-model.number="filterSupport.band"><option :value="0">全部乐团</option><option v-for="b in bandOptions" :key="b.value" :value="b.value">{{ b.label }}</option></select>
                     <select v-model.number="filterSupport.character"><option :value="0">全部角色</option><option v-for="c in roleOptionsInBand(filterSupport.band)" :key="c.value" :value="c.value">{{ c.label }}</option></select>
@@ -710,7 +742,7 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                     <label class="xs">等级 <input v-model="bulkSupport.level" type="number" min="1" class="tiny" placeholder="—" /></label>
                     <label class="xs">限界突破
                         <select v-model="bulkSupport.limitBreak" class="tiny">
-                            <option value="">—</option><option v-for="n in 5" :key="n" :value="String(n - 1)">{{ n - 1 }}</option>
+                            <option value="">—</option><option v-for="n in 5" :key="n" :value="String(n - 1)">{{ n }}</option>
                         </select>
                     </label>
                     <BaseButton size="sm" variant="ghost" @click="applySupportBulk">应用</BaseButton>
@@ -736,14 +768,24 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
                             loading="lazy"
                         />
                         <span v-else class="thumb thumb-miss">?</span>
-                        <div class="what"><b>{{ lookups?.supportName(s[0]) || `未知留影卡 #${s[0]}` }}</b></div>
+                        <div class="what">
+                            <b>
+                                <span
+                                    v-if="lookups?.supportRarity(s[0])"
+                                    class="rarity"
+                                    :class="rarityTone(lookups?.supportRarity(s[0]) ?? 0)"
+                                >{{ rarityLabel(lookups?.supportRarity(s[0]) ?? 0) }}</span>
+                                {{ lookups?.supportName(s[0]) || `未知留影卡 #${s[0]}` }}
+                            </b>
+                            <span class="xs muted">{{ lookups?.supportCharacters(s[0]) || '' }}</span>
+                        </div>
                         <label class="cell">等级
                             <input v-model.number="s[1]" type="number" min="1" class="num" :class="flagClass(`support:${s[0]}:level`)" :title="flagTitle(`support:${s[0]}:level`)" />
                             <span class="cap xs muted">{{ supportCapHint(s[0], s[2]) }}</span>
                         </label>
                         <label class="cell">限界突破
                             <select v-model.number="s[2]" class="num">
-                                <option v-for="n in 5" :key="n" :value="n - 1">{{ n - 1 }}</option>
+                                <option v-for="n in 5" :key="n" :value="n - 1">{{ n }}</option>
                             </select>
                         </label>
                         <BaseButton size="sm" variant="ghost" @click="s[1] = supportLevelCap(bundle, s[0], s[2]) || s[1]">满级</BaseButton>
@@ -969,6 +1011,22 @@ const memberKey = (cardId: number): string => `member:${cardId}`;
 
 .what { display: flex; flex-direction: column; min-width: 120px; flex: 1 1 120px; }
 .what b { font-size: var(--text-sm); font-weight: 600; }
+.rarity {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 4px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-3);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.5;
+    vertical-align: 1px;
+    color: var(--text-dim);
+}
+.rarity.ssr { color: var(--accent-3); }
+.rarity.sr { color: var(--accent-2); }
+.rarity.ex { color: var(--warn); }
+.rarity.bd { color: var(--danger); }
 
 .cell { display: flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); color: var(--text-mute); }
 .cell .num { width: 62px; }

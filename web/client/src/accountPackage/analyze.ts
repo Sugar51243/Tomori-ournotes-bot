@@ -307,8 +307,10 @@ export function analyzeWithBundle(
 export function masterLookups(bundle: MasterBundle) {
     const name = (idx: number) => (idx >= 0 && idx < bundle.t.length ? bundle.t[idx] : '');
 
-    const cards = new Map(bundle.mcards.map(r => [r[0], name(r[2])]));
-    const supports = new Map(bundle.scards.map(r => [r[0], name(r[2])]));
+    // 卡名与角色名是两个字段：成员卡 index 2 是角色名、index 3 是副标题（卡名）；
+    // 留影卡 index 2 是角色名、index 11 是 descriptionTextID（SupportSubtitle_*，卡名）。
+    const cards = new Map(bundle.mcards.map(r => [r[0], name(r[3]) || name(r[2])]));
+    const supports = new Map(bundle.scards.map(r => [r[0], name(r[11]) || name(r[2])]));
     const chars = new Map(bundle.chars.map(r => [r[0], name(r[1])]));
     const items = new Map(bundle.items.map(r => [r[0], name(r[1])]));
     const bandItems = new Map(bundle.bandItems.map(r => [r[0], name(r[1])]));
@@ -328,8 +330,16 @@ export function masterLookups(bundle: MasterBundle) {
     const charBands = new Map(bundle.chars.map(r => [r[0], r[2]]));
     // 卡片 → 稀有度(K / SSR / SR / R 的分布由前端按 id 算, 服务端不依赖主数据)
     const cardRarity = new Map(bundle.mcards.map(r => [r[0], r[5]]));
-    /** 成员卡对应的角色名 —— 卡面主标题其实就是角色名 */
+    const supportRarity = new Map(bundle.scards.map(r => [r[0], r[3]]));
+    /** 成员卡对应的角色名（卡面主标题才是卡片名称，见 cards / supports 映射） */
     const cardCharacter = new Map(bundle.mcards.map(r => [r[0], chars.get(r[4]) ?? '']));
+    /** 留影卡的角色名（可能不止一位，用、连接）；角色 id 列表在 index 10 */
+    const supportCharacters = new Map(
+        bundle.scards.map(r => {
+            const ids = Array.isArray(r[10]) ? (r[10] as number[]) : [];
+            return [r[0], ids.map(id => chars.get(id) ?? '').filter(Boolean).join('、')];
+        })
+    );
     /** 每首曲的四难度显示等级 */
     const songLevels = new Map(
         bundle.songs.map(r => [
@@ -348,6 +358,8 @@ export function masterLookups(bundle: MasterBundle) {
         cardRarity: (id: number) => cardRarity.get(id) ?? 0,
         cardCharacterId: (id: number) => cardCharacterIds.get(id) ?? 0,
         supportName: (id: number) => supports.get(id) ?? '',
+        supportCharacters: (id: number) => supportCharacters.get(id) ?? '',
+        supportRarity: (id: number) => supportRarity.get(id) ?? 0,
         supportAssetId: (id: number) => supportAssets.get(id) ?? 0,
         characterName: (id: number) => chars.get(id) ?? '',
         characterBandId: (id: number) => charBands.get(id) ?? 0,

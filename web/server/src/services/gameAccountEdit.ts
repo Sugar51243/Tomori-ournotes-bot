@@ -33,10 +33,13 @@ function bad(msg: string): never {
     throw AppError.validation(msg);
 }
 
-/** 整数校验：数字类型、有限、是整数 */
-function int(v: unknown, min: number, max: number, what: string): number {
+/**
+ * 整数校验：数字类型、有限、是整数。
+ * `displayMin/max` 用于报错文案（例如内部存 0~4 的觉醒等级，界面上展示为 1~5）。
+ */
+function int(v: unknown, min: number, max: number, what: string, displayMin = min, displayMax = max): number {
     const n = typeof v === 'number' ? v : Number.NaN;
-    if (!Number.isInteger(n) || n < min || n > max) bad(`${what}必须是 ${min}~${max} 的整数`);
+    if (!Number.isInteger(n) || n < min || n > max) bad(`${what}必须是 ${displayMin}~${displayMax} 的整数`);
     return n;
 }
 
@@ -138,23 +141,17 @@ export function supportLevelCap(bundle: MasterBundle, idx: BundleIndex, cardId: 
     return typeof cap === 'number' && cap > 0 ? cap : FALLBACK_LEVEL_CAP;
 }
 
-/** 角色评级上限（主数据的阈值表有几级就是几级，通常是 50） */
-export function maxCharacterRank(bundle: MasterBundle): number {
-    const n = bundle.charRank?.exp?.length ?? 0;
-    return n > 0 ? n : 50;
+/** 角色评级的实际上限（与游戏一致；固定 50，不随主数据表行数变化） */
+export const MAX_CHARACTER_RANK = 50;
+/** 乐队道具的实际上限（游戏内只到 30 级，即使主数据技能效果表还有更高行） */
+export const BAND_ITEM_LEVEL_CAP = 30;
+
+export function maxCharacterRank(_bundle: MasterBundle): number {
+    return MAX_CHARACTER_RANK;
 }
 
-/** 乐队道具等级上限（效果表里有几级就是几级；表缺失时按 50） */
-export function bandItemLevelCap(bundle: MasterBundle, itemId: number): number {
-    const rows = bundle.bandItemEffects[String(itemId)];
-    let max = 0;
-    if (Array.isArray(rows)) {
-        for (const row of rows) {
-            const lv = num((row as unknown[])[0], 0);
-            if (lv > max) max = lv;
-        }
-    }
-    return max > 0 ? max : 50;
+export function bandItemLevelCap(_bundle: MasterBundle, _itemId: number): number {
+    return BAND_ITEM_LEVEL_CAP;
 }
 
 // ---------------------------------------------------------------- 卡片
@@ -178,7 +175,7 @@ export function parseEditedCards(bundle: MasterBundle, raw: unknown): GameAccoun
         const id = int(t[0], 1, Number.MAX_SAFE_INTEGER, `第 ${i + 1} 张成员卡的卡 id`);
         const level = int(t[1], 1, 999, `成员卡 #${id} 的等级`);
         const training = int(t[2], 0, 4, `成员卡 #${id} 的特训次数`);
-        const awakening = int(t[3], 0, 4, `成员卡 #${id} 的觉醒次数`);
+        const awakening = int(t[3], 0, 4, `成员卡 #${id} 的觉醒等级`, 1, 5);
         const liveSkill = int(t[4], 1, 5, `成员卡 #${id} 的 Live 技能等级`);
         const gekisoSkill = int(t[5], 1, 5, `成员卡 #${id} 的演出技能等级`);
         members.push([id, level, training, awakening, liveSkill, gekisoSkill]);
@@ -198,14 +195,14 @@ export function parseEditedCards(bundle: MasterBundle, raw: unknown): GameAccoun
         const t = tuple(rawSupports[i], 3, `第 ${i + 1} 张留影卡`);
         const id = int(t[0], 1, Number.MAX_SAFE_INTEGER, `第 ${i + 1} 张留影卡的卡 id`);
         const level = int(t[1], 1, 999, `留影卡 #${id} 的等级`);
-        const limitBreak = int(t[2], 0, 4, `留影卡 #${id} 的限界突破次数`);
+        const limitBreak = int(t[2], 0, 4, `留影卡 #${id} 的限界突破等级`, 1, 5);
         supports.push([id, level, limitBreak]);
     }
     assertKnown(collectUnknown(supports.map(s => s[0]), idx.supportIds), '留影卡');
     assertUnique(supports.map(s => s[0]), '留影卡');
     for (const [id, level, limitBreak] of supports) {
         const cap = supportLevelCap(bundle, idx, id, limitBreak);
-        if (level > cap) bad(`留影卡 #${id} 的等级最高 ${cap}（限界突破 ${limitBreak} 时的上限），不能填 ${level}`);
+        if (level > cap) bad(`留影卡 #${id} 的等级最高 ${cap}（限界突破 ${limitBreak + 1} 时的上限），不能填 ${level}`);
     }
 
     // ---- 角色 [masterId, 评级] ----
