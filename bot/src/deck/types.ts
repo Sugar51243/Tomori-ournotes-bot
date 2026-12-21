@@ -47,8 +47,13 @@ export class PackageError extends Error {
  * 网页「挑战·最大出分」把卡映射到歌曲meta 的技能档用）。**bot 不读这个字段**，算法与输出
  * 一律不变 —— 这里跟着升只是因为 bundle 来自网页平台，而本端会拒绝「比本端新」的版本
  *（见 bundle.ts 的版本闸门）：不跟着升，bot 的组卡会直接拿不到查表数据。
+ *
+ * v5 → v6（2026-12-20，网页端加的）：留影卡元组 `scards` 尾部追加卡名文本下标
+ *（index 2 的 nameTextID 其实是角色名）。同样是尾部追加的兼容改动，**bot 不读这个字段**，
+ * 但版本闸门要求本端跟上 —— 不跟着升，网页平台升到 v6 后 bot 组卡会直接报
+ * 「组卡查表数据暂不可用」。
  */
-export const BUNDLE_FORMAT = 5;
+export const BUNDLE_FORMAT = 6;
 
 /** 三维参数 rate [performance, technic, visual]，单位 10000 = 100% */
 export type RateTriple = [number, number, number];
@@ -63,8 +68,11 @@ export type LeaderSkillEffectRow = number[];
 export type MemberCardTuple = [
     number, number, number, number, number, number, number, number, number, number, number, number, number, number[], number, number,
 ];
-/** 留影卡：[id, assetID, 角色名idx(上游 name), rarity, cardType, 等级组, 突破组, pMax, tMax, vMax, 角色id[]]（卡片名未下发） */
-export type SupportCardTuple = [number, number, number, number, number, number, number, number, number, number, number[]];
+/**
+ * 留影卡：[id, assetID, 角色名idx(上游 name), rarity, cardType, 等级组, 突破组, pMax, tMax, vMax, 角色id[],
+ *         卡名idx(v6 起；descriptionTextID = SupportSubtitle_*，v5 及更早没有)]
+ */
+export type SupportCardTuple = [number, number, number, number, number, number, number, number, number, number, number[], number?];
 
 /**
  * 服务端下发的主数据 bundle(见 web/server/src/upstream/masterBundle.ts)。
