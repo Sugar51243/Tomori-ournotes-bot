@@ -189,6 +189,28 @@ const DDL: string[] = [
         KEY idx_listing (status, updated_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // ---- 华容道关卡(发布到论坛的玩法联动) ----
+    // 一篇论坛帖子对应一个关卡: 帖子本身走 web_forum_posts(可评论/点赞),
+    // 这里只存关卡本体(尺寸/排列/底图)与 post_id 的对应关系。
+    // 帖子被软删后, 查询会 JOIN 帖子状态, 关卡随之不可玩。
+    `CREATE TABLE IF NOT EXISTS web_puzzle_levels (
+        id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        author_id   BIGINT UNSIGNED NOT NULL,
+        title       VARCHAR(60)     NOT NULL,
+        description VARCHAR(1000)   NOT NULL DEFAULT '',
+        -- 边长 n(3~9), 排列是 n² 个 0..n²-1 的 JSON 数组(0 为空格)
+        size        TINYINT UNSIGNED NOT NULL,
+        board       VARCHAR(512)    NOT NULL,
+        -- 底图: 论坛上传图(/api/forum/media/...)或外链(http/https); NULL = 纯数字方块
+        image_url   VARCHAR(512)    NULL,
+        post_id     BIGINT UNSIGNED NULL,
+        deleted_at  DATETIME(3)     NULL,
+        created_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        PRIMARY KEY (id),
+        UNIQUE KEY uk_post (post_id),
+        KEY idx_author (author_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // ---- 管理审计 ----
     `CREATE TABLE IF NOT EXISTS web_audit_logs (
         id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -270,6 +292,20 @@ const DDL: string[] = [
         KEY idx_user (user_id),
         KEY idx_expires (expires_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // ---- 网页使用统计 ----
+    // 按小时聚合的请求次数(不存原始访问日志、不记 IP): web 进程在内存里攒 10 秒再批量 upsert,
+    // 数据库挂了也不影响正常访问。bucket 存 UTC 整点; 按天聚合时由查询方带时区偏移换算。
+    //   kind = 'page': 页面访问(前端路由切换时上报的路由名)
+    //   kind = 'api' : 接口请求(服务端中间件按功能归类的键)
+    `CREATE TABLE IF NOT EXISTS web_usage_hourly (
+        bucket DATETIME     NOT NULL,
+        kind   ENUM('page','api') NOT NULL,
+        name   VARCHAR(64)  NOT NULL,
+        hits   BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        PRIMARY KEY (bucket, kind, name),
+        KEY idx_kind_name_bucket (kind, name, bucket)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 /**
@@ -282,6 +318,7 @@ const SEED_BOARDS: Array<[slug: string, name: string, desc: string, sort: number
     ['game', '游戏交流', 'Our Notes 的游戏内容、活动与卡池讨论', 20, 0],
     ['team', '交友组队', '找人一起打活动、协力求人', 30, 0],
     ['selfmade', '自制谱', '自制谱面分享与讨论', 40, 0],
+    ['puzzle', '华容道', '自定义华容道关卡分享与通关交流', 45, 0],
     ['feedback', '站务反馈', '站点问题反馈与功能建议', 50, 0],
 ];
 

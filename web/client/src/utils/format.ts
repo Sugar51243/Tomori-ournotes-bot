@@ -34,6 +34,21 @@ export function formatDateShort(ms: number | undefined | null, padMonth = false)
     return `${month}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 只显示日期 YYYY-MM-DD(按浏览器本地时区) */
+export function formatDay(ms: number | undefined | null): string {
+    if (!ms) return '-';
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 只显示月-日 M/D(折线图按天统计时的横轴刻度) */
+export function formatMonthDay(ms: number | undefined | null): string {
+    if (!ms) return '-';
+    const d = new Date(ms);
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
 /** 相对时间: 刚刚 / 5 分钟前 / 3 天前 / 具体日期 */
 export function relativeTime(ms: number | undefined | null): string {
     if (!ms) return '-';

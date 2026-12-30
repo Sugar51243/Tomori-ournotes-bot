@@ -9,6 +9,11 @@ import { normalizeServer, type Server } from '../constants';
 import { BUNDLE_FORMAT, masterBundle, masterBundleResponse } from '../upstream/masterBundle';
 import { haneokaRelease } from '../upstream/haneokaRelease';
 import { ALL_DIFFICULTIES, liveScoreKitResponse } from '../upstream/liveScoreKit';
+import { fetchDeckFile, resolveDeckRuntime } from '../upstream/deckRuntime';
+import { getDeckMasterOverlayResponse } from '../upstream/deckMaster';
+import { getDeckChartOverlayResponse, parseScoreIdList } from '../upstream/deckCharts';
+import { buildCompressedPayload, sendCompressedPayload, type CompressedPayload } from '../http/precompressed';
+import { isDeckLine } from '../upstream/deckLine';
 import { callBot } from '../upstream/botClient';
 import { computeStats, parseUpload } from '../services/gameAccountService';
 import { diffImport } from '../services/gameAccountDiff';
@@ -16,6 +21,8 @@ import { parseEditedCards, parseEditedItems, parseEditedPlayerName } from '../se
 import { recognizeImage } from '../services/recognition/recognize';
 import { decodePng } from '../sonolus/vendor/png';
 import { buildHaneokaInventory } from '../services/haneokaExport';
+import { buildStarMoeBoxExport } from '../services/starmoeBoxExport';
+import { fetchStarMoeSave, isStarMoeOpenEnabled, starMoeStatus } from '../upstream/starmoeOpen';
 import { assertClean } from '../services/sensitiveWords';
 import { stripControlChars } from '../utils/text';
 import * as repo from '../db/repos/gameAccountRepo';
@@ -47,6 +54,50 @@ const MAX_ACCOUNTS_PER_USER = 10;
 const EMPTY_CARDS: GameAccountCards = { members: [], supports: [], characters: [] };
 const EMPTY_ITEMS: GameAccountItems = { items: [], bandItems: [] };
 const EMPTY_SONGS: GameAccountSongs = { results: [], b25: { top: [], totalRating: 0 } };
+
+// ---------------------------------------------------------------- StarMoe 云存档（开放平台）
+
+/**
+ * GET /starmoe-status
+ *
+ * 公开状态：本站是否配置了 StarMoe 开放平台应用（clientID / Secret）。前端据此决定
+ * 要不要显示「StarMoe 云存档」导入入口；clientID 是公开的邀请码，Secret 绝不下发。
+ */
+gameAccountRouter.get(
+    '/starmoe-status',
+    rateLimit(limits.gameAccountBundle),
+    h(async (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        ok(res, starMoeStatus());
+    })
+);
+
+/**
+ * POST /starmoe-save  { server, accountId }
+ *
+ * 凭服务端保存的开放平台 Secret 读取用户已上传并授权给本站的云存档
+ * （`GET /api/open/v1/saves/{saveServer}/{accountID}`，响应体是 gzip 压缩的 `_player` JSON）。
+ * 原始存档只在内存里过一遍、解压后直接回给浏览器做本地换算，不落盘不入库；
+ * 与本地导入一样，只有换算后的结果才会走 POST / 入库。
+ */
+gameAccountRouter.post(
+    '/starmoe-save',
+    requireAuth,
+    rateLimit(limits.starmoeSave),
+    h(async (req, res) => {
+        if (!isStarMoeOpenEnabled()) {
+            throw AppError.validation('本站尚未启用 StarMoe 云存档导入（站长需要先配置开放平台应用密钥）。');
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const server = normalizeServer(body.server);
+        if (!server) throw AppError.validation('服务器取值不正确');
+        const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
+        if (!accountId) throw AppError.validation('请填写存档的玩家 ID（游戏内公开 ID）');
+        const fetched = await fetchStarMoeSave(server, accountId);
+        res.setHeader('Cache-Control', 'no-store');
+        ok(res, fetched);
+    })
+);
 
 // ---------------------------------------------------------------- 主数据 bundle
 
@@ -97,6 +148,112 @@ gameAccountRouter.get(
     })
 );
 
+// ---------------------------------------------------------------- 精确组卡（ournotes-deck WASM）
+
+/**
+ * GET /deck-runtime?server=tw
+ *
+ * 精确组卡引擎的数据运行时：解析上游歌曲数据站的 build.json → replay manifest，得到 deck-data
+ * 的代理地址与 SHA-256/大小。每次请求都回源（文件很小），响应 no-store —— 客户端只在当前页面
+ * 会话里持有、带 TTL、关页面即失。
+ */
+gameAccountRouter.get(
+    '/deck-runtime',
+    rateLimit(limits.deckRuntime),
+    h(async (req, res) => {
+        const server = normalizeServer(req.query.server) ?? 'tw';
+        const descriptor = await resolveDeckRuntime(server);
+        res.setHeader('Cache-Control', 'no-store');
+        ok(res, descriptor);
+    })
+);
+
+/** deck 文件压缩结果缓存（按内容 SHA；异步压缩，最多留几份） */
+const deckFilePayloadCache = new Map<string, Promise<CompressedPayload>>();
+function deckFileCompressed(sha256: string, body: Buffer): Promise<CompressedPayload> {
+    const hit = deckFilePayloadCache.get(sha256);
+    if (hit) return hit;
+    const task = buildCompressedPayload(body, { brotli: body.length <= 2 * 1024 * 1024 });
+    deckFilePayloadCache.set(sha256, task);
+    task.catch(() => deckFilePayloadCache.delete(sha256));
+    while (deckFilePayloadCache.size > 4) {
+        const oldest = deckFilePayloadCache.keys().next().value;
+        if (oldest === undefined || oldest === sha256) break;
+        deckFilePayloadCache.delete(oldest);
+    }
+    return task;
+}
+
+/**
+ * GET /deck-file?line=intl&path=...&sha256=...&bytes=...
+ *
+ * 代理歌曲数据站数据目录内的相对文件（目前只有 deck-data.json）。路径先白名单校验，
+ * 再确认拼出来的 URL 仍在该数据线的站点目录内；带了 sha256/bytes 时在服务端就校验一遍
+ * （Worker 端还会再校验一次）。响应 no-store。
+ */
+gameAccountRouter.get(
+    '/deck-file',
+    rateLimit(limits.deckFile),
+    h(async (req, res) => {
+        const line = String(req.query.line ?? '');
+        if (!isDeckLine(line)) throw AppError.validation('line 只能是 intl 或 jp');
+        const path = String(req.query.path ?? '');
+        const sha = typeof req.query.sha256 === 'string' && /^[0-9a-f]{64}$/.test(req.query.sha256) ? req.query.sha256 : null;
+        const bytesRaw = typeof req.query.bytes === 'string' ? Number(req.query.bytes) : NaN;
+        const bytes = Number.isSafeInteger(bytesRaw) && bytesRaw > 0 ? bytesRaw : null;
+        const file = await fetchDeckFile(line, path, { sha256: sha, bytes });
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-SHA256', file.sha256);
+        const isJson = path.endsWith('.json');
+        // deck-data 是 4MB 的 JSON，原样发出去在慢链路上会把 Worker 初始化拖到超时；
+        // JSON 文本压完只有约五分之一，浏览器 fetch 会自动解压，字节校验仍对得上。
+        if (isJson) {
+            const payload = await deckFileCompressed(file.sha256, file.body);
+            sendCompressedPayload(req, res, payload);
+            return;
+        }
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.send(file.body);
+    })
+);
+
+/**
+ * GET /deck-master?server=tw
+ *
+ * 实时主数据 overlay：把当前 bdon 主数据投影成 nnnotes.deck-data/1 的列式主数据表（带上 1.3.1
+ * 新增的 Arena / Try / MissionStage 等表），Worker 合并到上游 deck-data 快照上再用。响应 no-store；
+ * 序列化与压缩结果按主数据版本在进程内复用（见 upstream/deckMaster.ts）。
+ */
+gameAccountRouter.get(
+    '/deck-master',
+    rateLimit(limits.deckMaster),
+    h(async (req, res) => {
+        const server = normalizeServer(req.query.server) ?? 'tw';
+        const payload = await getDeckMasterOverlayResponse(server);
+        res.setHeader('Cache-Control', 'no-store');
+        sendCompressedPayload(req, res, payload);
+    })
+);
+
+/**
+ * GET /deck-charts?server=tw&ids=scoreId,...
+ *
+ * 缺失谱面补齐：把上游 chart-site 的 nnnotes.live-score/1 谱面转成 deck-data 的 chart 形状。
+ * Worker 只为合并后主数据里有、但 deck-data 快照里没有的 scoreId 请求这里。响应 no-store。
+ */
+gameAccountRouter.get(
+    '/deck-charts',
+    rateLimit(limits.deckCharts),
+    h(async (req, res) => {
+        const server = normalizeServer(req.query.server) ?? 'tw';
+        const ids = parseScoreIdList(req.query.ids);
+        if (!ids.length) throw AppError.validation('ids 不能为空');
+        const payload = await getDeckChartOverlayResponse(server, ids);
+        res.setHeader('Cache-Control', 'no-store');
+        sendCompressedPayload(req, res, payload);
+    })
+);
+
 // ---------------------------------------------------------------- 组卡器数据
 
 /**
@@ -106,24 +263,39 @@ gameAccountRouter.get(
  * 谱面模拟数据，所以缓存只按 bot 给的那一份来，不吃 server 参数。
  * 数据变动很少，进程内缓存住即可。
  */
-let chartEfficiencyCache: { at: number; data: unknown } | undefined;
+interface ChartEfficiencyEntry {
+    at: number;
+    payload: CompressedPayload;
+}
+let chartEfficiencyCache: ChartEfficiencyEntry | undefined;
+let chartEfficiencyInflight: Promise<ChartEfficiencyEntry> | undefined;
 const CHART_EFFICIENCY_TTL_MS = 6 * 60 * 60 * 1000;
 
 gameAccountRouter.get(
     '/chart-efficiency',
     rateLimit(limits.gameAccountBundle),
-    h(async (_req, res) => {
+    h(async (req, res) => {
         if (!chartEfficiencyCache || Date.now() - chartEfficiencyCache.at > CHART_EFFICIENCY_TTL_MS) {
-            const result = await callBot('chartEfficiency');
-            if (result.kind === 'domainError') throw AppError.upstream(result.message);
-            if (result.kind !== 'json') throw AppError.upstream('谱面效率数据格式不正确');
-            chartEfficiencyCache = { at: Date.now(), data: result.data };
+            if (!chartEfficiencyInflight) {
+                chartEfficiencyInflight = (async () => {
+                    const result = await callBot('chartEfficiency');
+                    if (result.kind === 'domainError') throw AppError.upstream(result.message);
+                    if (result.kind !== 'json') throw AppError.upstream('谱面效率数据格式不正确');
+                    const payload = await buildCompressedPayload(JSON.stringify({ ok: true, data: result.data }));
+                    const entry: ChartEfficiencyEntry = { at: Date.now(), payload };
+                    chartEfficiencyCache = entry;
+                    return entry;
+                })().finally(() => {
+                    chartEfficiencyInflight = undefined;
+                });
+            }
+            await chartEfficiencyInflight;
         }
         // **明确禁止留存**：这张表有 100KB，给了 max-age 就会被浏览器写进磁盘缓存 ——
         // 那是跨会话的，关掉页面下次打开照样端出旧的，客户端那套「会话内 + TTL」就白做了。
         // 进程内那 6 小时是服务端自己的事（它按上游数据版本失效），不影响这里。
         res.setHeader('Cache-Control', 'no-store');
-        ok(res, chartEfficiencyCache.data);
+        sendCompressedPayload(req, res, chartEfficiencyCache!.payload);
     })
 );
 
@@ -175,17 +347,41 @@ gameAccountRouter.get(
  * 外加组卡器要的两样：活动加成乐队 `bonusBandIds`、活动挑战曲池 `challengeMusicIds`。
  * 没有活动在跑时返回 `{ event: null }` —— 这不是错误，前端据此把活动模式置灰。
  */
+/**
+ * 活动上下文是组卡页每次进入都要的；bot 那边要解析当前活动与报酬表，
+ * 实测一次几百毫秒到几秒。活动切换本来就不频繁，这里只做 30 秒的进程内缓存 +
+ * 并发合并（同一个服同时被多人打开时只问 bot 一次）；客户端仍然 no-store。
+ */
+const EVENT_CONTEXT_TTL_MS = 30_000;
+const eventContextCache = new Map<string, { at: number; data: unknown }>();
+const eventContextInflight = new Map<string, Promise<unknown>>();
+
 gameAccountRouter.get(
     '/event-context',
     rateLimit(limits.query),
     h(async (req, res) => {
         const server = normalizeServer(req.query.server) ?? 'tw';
-        const result = await callBot('eventDeckContext', { displayedServerList: server });
-        if (result.kind === 'domainError') throw AppError.upstream(result.message);
-        if (result.kind !== 'json') throw AppError.upstream('活动数据格式不正确');
+        const hit = eventContextCache.get(server);
+        let data: unknown;
+        if (hit && Date.now() - hit.at < EVENT_CONTEXT_TTL_MS) {
+            data = hit.data;
+        } else {
+            let task = eventContextInflight.get(server);
+            if (!task) {
+                task = (async () => {
+                    const result = await callBot('eventDeckContext', { displayedServerList: server });
+                    if (result.kind === 'domainError') throw AppError.upstream(result.message);
+                    if (result.kind !== 'json') throw AppError.upstream('活动数据格式不正确');
+                    eventContextCache.set(server, { at: Date.now(), data: result.data });
+                    return result.data;
+                })().finally(() => eventContextInflight.delete(server));
+                eventContextInflight.set(server, task);
+            }
+            data = await task;
+        }
         // 这是全站最善变的一份数据（活动一换整份就不同），一律不许留副本
         res.setHeader('Cache-Control', 'no-store');
-        ok(res, result.data);
+        ok(res, data);
     })
 );
 
@@ -195,8 +391,7 @@ gameAccountRouter.get(
     '/mine',
     requireAuth,
     h(async (req, res) => {
-        const rows = await repo.listByUser(req.user!.id);
-        const user = await findById(req.user!.id);
+        const [rows, user] = await Promise.all([repo.listByUser(req.user!.id), findById(req.user!.id)]);
         const bound = boundRecordId(rows, user?.profile ? parseProfileSafe(user.profile) : undefined);
         ok(res, { items: rows.map(repo.toSummary), boundId: bound });
     })
@@ -214,7 +409,7 @@ gameAccountRouter.post(
         const body = (req.body ?? {}) as Record<string, unknown>;
         let upload = parseUpload(body);
 
-        // 手动添加 / 截图识别 / haneoka JSON 没有游戏 uid，新建的数据是用户在编辑器里手改的，
+        // 手动添加 / 截图识别 / 旧版 haneoka JSON 没有游戏 uid，新建的数据是用户在编辑器里手改的，
         // 必须走与 PATCH 相同的严格校验（未知卡、重复卡、等级上限）。**不能只信客户端的
         // `strict` 标记**——那可以被伪造绕过。存档导入有 uid，继续用宽松钳位，
         // 避免游戏数据版本差导致整包被拒。
@@ -250,6 +445,22 @@ gameAccountRouter.post(
             ? existing.find(r => r.game_uid === upload.player.uid && r.server === upload.player.server)
             : undefined;
         const oldRow = oldSummary ? await repo.getRow(oldSummary.id) : undefined;
+
+        // haneoka API 只提供 Box（卡库/养成）与游戏账号资料，没有歌曲成绩和一般道具库存。
+        // 如果同一游戏账号之前用存档包导入过（有成绩/道具库存），haneoka API 导入/覆盖时
+        // 保留旧成绩与一般道具库存，只更新它能提供的那部分，避免把已有数据清空。
+        const fromHaneokaApi = upload.player.packageId === 'haneoka-api';
+        if (fromHaneokaApi && oldRow) {
+            const oldSongs = parseJson<GameAccountSongs | null>(oldRow.songs_data, null);
+            const oldItems = parseJson<GameAccountItems | null>(oldRow.items_data, null);
+            if (!upload.songs.results.length && oldSongs && oldSongs.results.length) {
+                upload = { ...upload, songs: oldSongs };
+            }
+            if (!upload.items.items.length && oldItems && oldItems.items.length) {
+                upload = { ...upload, items: { ...upload.items, items: oldItems.items } };
+            }
+        }
+
         const changes = diffImport(
             {
                 cards: oldRow ? parseJson<GameAccountCards | null>(oldRow.cards_data, null) : null,
@@ -274,16 +485,26 @@ gameAccountRouter.post(
             songs: upload.songs,
         });
 
-        // 备注名 + 可选的可见性开关。手动添加/截图识别/haneoka JSON 这三种来源没有成绩数据，
+        // 备注名 + 可选的可见性开关。手动添加/截图识别/haneoka API 这些来源没有成绩数据，
         // 客户端会带 `visibility: { songs: false }` 来覆盖掉建表默认的「全公开」——
         // 否则一条空记录会对外显示「0 首有记录」，看起来像成绩被清空了。
         // 存档导入不带 visibility，行为与以前完全一致。
         const smallFields: Parameters<typeof repo.updateVisibility>[1] = {};
         if (label) smallFields.label = label;
+        // 新建时带游戏账号 UID 的来源（haneoka API）可以同时填上玩家公开 ID（1~15 位数字）
+        if (body.playerId !== undefined) {
+            const raw = String(body.playerId ?? '').trim();
+            if (raw && !/^\d{1,15}$/.test(raw)) throw AppError.validation('玩家 ID 只能是 1~15 位数字');
+            if (raw && upload.player.uid === null) {
+                throw AppError.validation('没有游戏账号 UID 的记录填不了玩家 ID');
+            }
+            smallFields.playerId = raw || null;
+        }
         const vis = (body.visibility ?? {}) as Record<string, unknown>;
         if (vis.cards !== undefined) smallFields.showCards = vis.cards === true;
         if (vis.items !== undefined) smallFields.showItems = vis.items === true;
-        if (vis.songs !== undefined) smallFields.showSongs = vis.songs === true;
+        // haneoka API 覆盖已有记录时保留原来的歌曲公开开关（旧记录可能已有成绩且用户开了公开）
+        if (vis.songs !== undefined && !(fromHaneokaApi && oldRow)) smallFields.showSongs = vis.songs === true;
         if (Object.keys(smallFields).length) await repo.updateVisibility(id, smallFields);
 
         const row = await repo.getRow(id);
@@ -382,7 +603,8 @@ gameAccountRouter.post(
         // 只允许填在账号包导入的记录上(见 PATCH 里的说明)——所以这里也拦一道。
         if (!row.game_uid) {
             throw AppError.validation(
-                '「bot 绑定码」只能签在账号包导入的记录上（手动 / 截图 / haneoka 来源没有可核对的游戏账号）；请先导入一次账号包。'
+                '「bot 绑定码」只能签在带有游戏账号身份的记录上（存档包 / haneoka API 来源）——' +
+                    '手动添加 / 截图识别没有可核对的游戏账号；请先导入一次账号包或 haneoka API 账号。'
             );
         }
         const playerId = (row.player_id ?? '').trim();
@@ -441,8 +663,8 @@ gameAccountRouter.patch(
         // 玩家公开 ID(游戏里查档用, 1~15 位数字, 与资料页的 playerId 同规格)。
         // 存档里读不到(aid 是另一套), 由用户按账号填; bot 侧绑定/查档都靠它。空串 = 清除。
         //
-        // **只对账号包导入的记录开放**(game_uid 非空 = 存档里读得出 aid, 有账号身份可核对)。
-        // 手动添加 / 截图识别 / haneoka JSON 都没有账号身份, 放任它们填 ID 就等于随便认领一个
+        // **只对带游戏账号身份的记录开放**(game_uid 非空 = 存档包 / haneoka API 来源, 有账号可核对)。
+        // 手动添加 / 截图识别 / 旧版 haneoka JSON 都没有账号身份, 放任它们填 ID 就等于随便认领一个
         // 玩家的查档记录 —— bot 按玩家 ID 反查时取的是最近更新的那条, 真正的主人会被顶掉。
         // 清空(空串)任何时候都放行: 它只会撤掉认领, 抢不走别人的号。
         if (body.playerId !== undefined) {
@@ -450,8 +672,8 @@ gameAccountRouter.patch(
             if (raw && !/^\d{1,15}$/.test(raw)) throw AppError.validation('玩家 ID 只能是 1~15 位数字');
             if (raw && !row.game_uid) {
                 throw AppError.validation(
-                    '手动添加 / 截图识别 / haneoka JSON 的记录填不了玩家 ID —— 没有可核对的游戏账号。' +
-                        '要用玩家 ID 查档或绑到 QQ，请导入一次账号包。'
+                    '手动添加 / 截图识别等没有可核对游戏账号的记录填不了玩家 ID。' +
+                        '要用玩家 ID 查档或绑到 QQ，请导入一次账号包或 haneoka API 账号。'
                 );
             }
             fields.playerId = raw || null;
@@ -691,6 +913,40 @@ gameAccountRouter.get(
         // 用户数据派生物，任何一层都别留副本
         res.setHeader('Cache-Control', 'no-store');
         ok(res, payload);
+    })
+);
+
+/**
+ * GET /:id/export/starmoe-box
+ *
+ * 把一条记录导出成 StarMoe Box 的本地备份 JSON（`starmoe-{intl|jp}-{profileId}.json`），
+ * StarMoe Box 可以「选择文件」重新导入它。**仅所有者**（与 haneoka 导出一致，不受可见性开关限制）。
+ * 需要记录带游戏账号 UID（`_profileId`）—— 手动 / 截图 / haneoka 来源没有 UID，导不了。
+ * 返回 `{ fileName, text }`：text 里 int64 的 `_profileId` 是未加引号的原始数字，客户端直接存文件。
+ */
+gameAccountRouter.get(
+    '/:id/export/starmoe-box',
+    requireAuth,
+    rateLimit(limits.query),
+    h(async (req, res) => {
+        const id = pathId(req.params.id, '记录 ID');
+        const row = await repo.getRow(id);
+        if (!row) throw AppError.notFound('记录不存在');
+        assertOwner(req.user, Number(row.user_id), '导入记录');
+
+        const { bundle } = await masterBundle(row.server as Server);
+        const payload = buildStarMoeBoxExport({
+            server: row.server as Server,
+            uid: row.game_uid,
+            playerName: row.player_name ?? '',
+            cards: parseJson<GameAccountCards | null>(row.cards_data, null),
+            items: parseJson<GameAccountItems | null>(row.items_data, null),
+            songs: parseJson<GameAccountSongs | null>(row.songs_data, null),
+            updatedAt: row.updated_at ? new Date(row.updated_at).getTime() : undefined,
+            bundle,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        ok(res, { fileName: payload.fileName, saveServer: payload.saveServer, text: payload.text });
     })
 );
 

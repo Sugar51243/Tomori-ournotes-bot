@@ -5,9 +5,12 @@ import { config } from './config';
 import { logger } from './logger';
 import { loadUser, csrfGuard } from './auth/guard';
 import { apiRouter } from './routes';
+import { usageApiRecorder } from './services/usageAnalytics';
 import { createSonolusRouter } from './sonolus';
 import { errorHandler } from './http/errorHandler';
 import { httpsRedirectMiddleware } from './http/httpsRedirect';
+import { responseGzip } from './http/responseGzip';
+import { staticGzip } from './http/staticGzip';
 import { fail } from './utils/response';
 
 export function createApp(): express.Express {
@@ -56,7 +59,10 @@ export function createApp(): express.Express {
 
     // 先认身份再校验 CSRF: CSRF 检查只针对写操作, 而写操作需要 req.user
     app.use(loadUser);
-    app.use('/api', csrfGuard, apiRouter);
+    // API 响应按需 gzip（浏览器按 Content-Encoding 自动解压；已手动压缩的端点会自动跳过）
+    app.use('/api', responseGzip());
+    // 使用统计要在最前面挂: 哪怕请求最终 404/403 也算一次接口调用(统计自身不计)
+    app.use('/api', usageApiRecorder, csrfGuard, apiRouter);
 
     // Sonolus 服务器: 客户端按固定路径 /sonolus/* 拉取, 响应是它自己的 schema。
     // 必须在下面的静态资源/SPA 兜底**之前**挂载, 否则会被 index.html 接走。
@@ -71,8 +77,29 @@ export function createApp(): express.Express {
     const dist = config.clientDist;
     const indexHtml = path.join(dist, 'index.html');
     if (fs.existsSync(indexHtml)) {
-        app.use(express.static(dist, { index: false, maxAge: '1h' }));
-        app.get('*', (_req, res) => res.sendFile(indexHtml));
+        // gzip 压缩静态产物（带哈希的 chunk 给长缓存；不带哈希的文件每次回源校核）
+        app.use(staticGzip(dist));
+        app.use(
+            express.static(dist, {
+                index: false,
+                maxAge: '1h',
+                // 精确组卡的 Worker 与引擎文件不带内容哈希文件名：要求每次回源校核（ETag 304），
+                // 免得更新部署后浏览器还拿旧 Worker / 旧引擎跑新页面。
+                setHeaders: (res, filePath) => {
+                    const p = filePath.replace(/\\/g, '/');
+                    if (p.includes('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+                    else if (p.includes('/deck/') || p.includes('/vendor/')) res.setHeader('Cache-Control', 'no-cache');
+                },
+            })
+        );
+        // 缺失的静态资源必须 404，不能落到下面的 SPA 兜底 —— 模块脚本收到 HTML 会报 MIME 错误，
+        // 表现是「点了页面没反应」（比如部署后旧 chunk 已不存在、浏览器还在要旧文件）
+        app.use(['/assets', '/vendor'], (_req, res) => res.status(404).type('text/plain').send('Not Found'));
+        // index.html 每次都要回源校验：重新部署后新开/刷新页面必须拿到新的入口 chunk 名
+        app.get('*', (_req, res) => {
+            res.setHeader('Cache-Control', 'no-cache');
+            res.sendFile(indexHtml);
+        });
         logger('app', `serving client build from ${dist}`);
     } else {
         app.get('/', (_req, res) => {

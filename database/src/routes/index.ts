@@ -16,6 +16,8 @@ import { keywordsOps } from './keywordsRoutes';
 import { friendsOps } from './friendsRoutes';
 import { stationsOps } from './stationsRoutes';
 import { bindingsOps } from './bindingsRoutes';
+import { puzzlesOps } from './puzzlesRoutes';
+import { usageOps } from './usageRoutes';
 
 /**
  * /v1 下的全部模块。每个模块一张 op 表, 挂成 POST /v1/<module>/<op>。
@@ -39,3 +41,5 @@ v1Router.use('/keywords', opRouter(keywordsOps));
 v1Router.use('/friends', opRouter(friendsOps));
 v1Router.use('/stations', opRouter(stationsOps));
 v1Router.use('/bindings', opRouter(bindingsOps));
+v1Router.use('/puzzles', opRouter(puzzlesOps));
+v1Router.use('/usage', opRouter(usageOps));

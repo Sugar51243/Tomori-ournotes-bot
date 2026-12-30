@@ -5,7 +5,7 @@ import { logger } from '../../logger';
 import { MusicData, MusicDataChartStat, MusicDataScoreRank, EfficiencyRow, RecommendRow } from '../../features/types/MusicData';
 
 /**
- * 谱面效率数据客户端(storage.bdon.moe 的 music-data.json, 站点「歌曲meta」同源)。
+ * 谱面效率数据客户端(storage-next 的 current/music/zh-cn/music-data.json, 站点「歌曲meta」同源)。
  *
  * 原始文件约 13MB(85 首歌 × 4 难度, 每张谱面带全量模拟种子), 解析后只保留
  * 出图需要的字段 —— 完整 JSON 对象(上百 MB)不能常驻内存。

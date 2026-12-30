@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import { config } from '../config';
 import { logger, describeError } from '../logger';
 import type { Server } from '../constants';
@@ -41,7 +42,7 @@ const inflight = new Map<HaneokaRegion, Promise<HaneokaRelease>>();
 async function fetchRelease(region: HaneokaRegion): Promise<HaneokaRelease> {
     const url = `${config.haneoka.baseUrl}/api/v1/servers/${region}/release?projection=identity`;
     try {
-        const res = await fetch(url, {
+        const res = await keepAliveFetch(url, {
             signal: AbortSignal.timeout(config.haneoka.timeoutMs),
             headers: { Accept: 'application/json' },
         });

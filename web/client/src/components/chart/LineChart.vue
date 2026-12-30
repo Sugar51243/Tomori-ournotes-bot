@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { buildPath, fmtAxis, nearestIndex, ticksOf, zeroBasedRange, type ChartSeries } from './chartScale';
-import { formatScore, formatDateShort } from '@/utils/format';
+import { formatScore, formatDateShort, formatDay, formatMonthDay } from '@/utils/format';
 
 /**
  * 交互式折线图。自绘 SVG 而不引图表库 —— 只有这一处要画图,
@@ -19,8 +19,12 @@ const props = withDefaults(
         sampleIntervalMs?: number;
         gapFactor?: number;
         hidden?: string[];
+        /** 横轴格式: datetime = 月-日 时:分(榜线); date = 只显示日期(按天汇总的统计图) */
+        xFormat?: 'datetime' | 'date';
+        /** 图表的无障碍名称 */
+        ariaLabel?: string;
     }>(),
-    { height: 340, sampleIntervalMs: 3600_000, gapFactor: 3, hidden: () => [] }
+    { height: 340, sampleIntervalMs: 3600_000, gapFactor: 3, hidden: () => [], xFormat: 'datetime', ariaLabel: '折线图' }
 );
 
 const emit = defineEmits<{ 'update:hidden': [string[]] }>();
@@ -77,8 +81,29 @@ const xDomain = computed<[number, number]>(() => {
     return [min - pad, max + pad];
 });
 
+const DAY_MS = 86_400_000;
+const DATE_TICK_STEPS = [1, 2, 3, 5, 7, 10, 14, 15, 30, 60, 90];
+
 const xTicks = computed(() => {
     const [a, b] = xDomain.value;
+    // 按天统计的图: 刻度落在整天边界上(0, 1, 2… 天), 不能像时间轴那样等分 ——
+    // 等分点会落在中午, 只显示日期时标签和 00:00 的数据点就对不上了。
+    if (props.xFormat === 'date' && b - a >= DAY_MS * 0.9) {
+        const spanDays = Math.max(1, Math.round((b - a) / DAY_MS));
+        const maxTicks = width.value < 520 ? 4 : 8;
+        const step =
+            DATE_TICK_STEPS.find(s => Math.floor(spanDays / s) + 1 <= maxTicks) ??
+            Math.ceil(spanDays / Math.max(1, maxTicks - 1));
+        const ticks: number[] = [];
+        for (let d = 0; d <= spanDays; d += step) ticks.push(a + d * DAY_MS);
+        // 末日不一定落在整步长上: 离前一个刻度太近就替换掉它, 否则补上末日
+        const rest = b - ticks[ticks.length - 1];
+        if (rest > 0) {
+            if (rest > step * 0.5 * DAY_MS) ticks.push(b);
+            else ticks[ticks.length - 1] = b;
+        }
+        return ticks;
+    }
     const count = width.value < 520 ? 3 : 5;
     return Array.from({ length: count }, (_, i) => a + ((b - a) * i) / (count - 1));
 });
@@ -168,7 +193,7 @@ const allHidden = computed(() => props.hidden.length >= props.series.length && p
             :height="height"
             :viewBox="`0 0 ${width} ${height}`"
             role="img"
-            aria-label="榜线折线图"
+            :aria-label="ariaLabel"
             @pointermove="onMove"
             @pointerdown="onMove"
             @pointerleave="hover = null"
@@ -184,7 +209,7 @@ const allHidden = computed(() => props.hidden.length >= props.series.length && p
             <!-- 横轴刻度 -->
             <g class="axis-label">
                 <text v-for="(t, i) in xTicks" :key="`x${i}`" :x="xOf(t)" :y="height - 10" text-anchor="middle">
-                    {{ formatDateShort(t) }}
+                    {{ xFormat === 'date' ? formatMonthDay(t) : formatDateShort(t) }}
                 </text>
             </g>
 
@@ -231,7 +256,7 @@ const allHidden = computed(() => props.hidden.length >= props.series.length && p
 
         <!-- tooltip 用 HTML 覆盖层: 文字排版交给浏览器, 不用手算换行 -->
         <div v-if="hover" class="tooltip" :style="{ left: `${Math.min(Math.max(hover.x, 80), width - 80)}px` }">
-            <div class="tt-time">{{ formatDateShort(hover.at) }}</div>
+            <div class="tt-time">{{ xFormat === 'date' ? formatDay(hover.at) : formatDateShort(hover.at) }}</div>
             <div v-for="(item, i) in hover.items" :key="i" class="tt-row">
                 <span class="swatch" :style="{ background: item.color }" />
                 <span class="tt-label">{{ item.label }}</span>

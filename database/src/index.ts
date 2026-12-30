@@ -27,6 +27,9 @@ try {
 } catch { /* 个别平台不支持则忽略 */ }
 
 const server = app.listen(config.port, config.location);
+    // 连接池在 web / bot 侧是长连接；默认 5 秒就被服务端关掉，下一次请求又得重新握手。
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
     server.on('error', e => {
         logger('app', `监听 ${config.location}:${config.port} 失败: ${describeError(e)}`, 'error');
         process.exit(1);

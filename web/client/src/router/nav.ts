@@ -57,6 +57,8 @@ export const NAV: NavItem[] = [
             { key: 'admin-users', label: '账号管理', to: '/admin/users' },
             { key: 'admin-notices', label: '网页公告', to: '/admin/notices' },
             { key: 'admin-audit', label: '审计日志', to: '/admin/audit' },
+            // 网页数据只对高级(超级)管理员开放
+            { key: 'admin-usage', label: '网页数据', to: '/admin/usage', minRole: 'admin_high' },
             // 敏感词库只对高级管理员开放, 这一项也跟着按角色隐藏
             { key: 'admin-sensitive-words', label: '敏感词库', to: '/admin/sensitive-words', minRole: 'admin_high' },
         ],

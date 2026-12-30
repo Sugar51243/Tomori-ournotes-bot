@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { clampNum } from './chartMath';
 import type { ChartEditor } from './useChartEditor';
+import NavIcon from '@/components/layout/NavIcon.vue';
 
 /**
  * 变速点面板（BPM 画笔的"数值部分"）。
@@ -89,7 +90,7 @@ function select(bar: number): void {
                     </label>
                 </div>
                 <div class="actions">
-                    <button class="mini-btn" :disabled="current.bar === 0" @click="remove">删掉这个变速点</button>
+                    <button class="mini-btn" :disabled="current.bar === 0" @click="remove"><NavIcon name="trash" :size="12" /> 删掉这个变速点</button>
                 </div>
             </template>
             <p v-else class="muted small">在画布上点一个变速点，或从下面的列表里选一个。</p>
@@ -129,6 +130,10 @@ input:disabled { opacity: 0.55; }
 .actions { display: flex; gap: var(--space-2); }
 .mini-btn {
     flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     background: var(--bg-elev-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);

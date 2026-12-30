@@ -4,7 +4,15 @@ import { downloadHaneokaJson, gameAccountApi } from '@/api/gameAccount';
 import { apiErrorMessage } from '@/utils/errorState';
 import { useToastStore } from '@/stores/toast';
 import { useScrollLock } from '@/composables/useScrollLock';
-import { copyText } from '@/utils/download';
+import { copyText, downloadText } from '@/utils/download';
+import { loadMasterBundle } from '@/accountPackage/master';
+import {
+    HANEOKA_API_PACKAGE_ID,
+    fetchHaneokaData,
+    parseHaneokaTeamData,
+} from '@/accountPackage/haneokaApi';
+import { clearHaneokaToken, getHaneokaToken, setHaneokaToken } from '@/accountPackage/haneokaToken';
+import { draftCards, validateDraft } from '@/accountPackage/edit';
 import {
     GAME_ACCOUNT_CATEGORIES,
     GAME_ACCOUNT_CATEGORY_LABELS,
@@ -54,6 +62,20 @@ const emit = defineEmits<{
 
 const toast = useToastStore();
 
+/** haneoka API 记录每条的「新令牌」输入草稿（留空 = 用本机已储存的令牌） */
+const haneokaTokenDrafts = reactive<Record<number, string>>({});
+/** 本机是否存着这条记录的令牌（只用于输入框提示，不展示令牌本身） */
+const haneokaHasStored = reactive<Record<number, boolean>>({});
+watch(
+    () => props.items,
+    items => {
+        for (const it of items) {
+            if (it.packageId === HANEOKA_API_PACKAGE_ID) haneokaHasStored[it.id] = !!getHaneokaToken(it.id);
+        }
+    },
+    { immediate: true }
+);
+
 // 账号编辑/绑定码浮层打开时锁住背景滚动（手机上滑动会把背后的列表一起滚走）
 useScrollLock(() => !!editing.value || !!bindCodeFor.value);
 const busyId = ref<number | null>(null);
@@ -73,7 +95,7 @@ watch(
  * 保存（或清空）这条账号包的玩家公开 ID。
  * 存档里读不到它（aid 是另一套），所以由用户自己填；bot 的「查玩家/b25/组卡/绑定」都靠它对上号。
  *
- * 只有账号包导入的记录（gameUid 非空）才给输入框，服务端同样会拒——手动/截图/haneoka 来源
+ * 只有带游戏账号身份的记录（gameUid 非空：存档包 / haneoka API）才给输入框，服务端同样会拒——手动/截图等来源
  * 没有可核对的账号身份，`value` 传空串用于清掉历史遗留的误填（撤回认领不伤人）。
  */
 async function savePlayerId(item: GameAccountSummary, value?: string): Promise<void> {
@@ -129,6 +151,72 @@ function onEdited(account: GameAccountSummary | null): void {
     editing.value = null;
 }
 
+/**
+ * 用 haneoka API 刷新一条通过 haneoka API 导入的记录。
+ *
+ * 令牌优先用输入框里新填的；留空则用本机浏览器储存的上次令牌（haneokaToken.ts）。
+ * 新令牌只有在校验通过、数据更新成功后才会覆盖已储存的令牌 —— 输错不会把原来能用的令牌顶掉。
+ */
+async function refreshHaneoka(item: GameAccountSummary): Promise<void> {
+    if (busyId.value !== null) return;
+    if (!item.gameUid) {
+        toast.error('这条记录没有游戏账号 UID，无法从 haneoka 更新');
+        return;
+    }
+    const typed = (haneokaTokenDrafts[item.id] ?? '').trim();
+    const token = typed || getHaneokaToken(item.id);
+    if (!token) {
+        toast.error('本机没有储存这条记录的 haneoka 令牌，请先在输入框里粘贴令牌再点「更新」');
+        return;
+    }
+    busyId.value = item.id;
+    try {
+        const bundle = await loadMasterBundle(item.server);
+        const res = await fetchHaneokaData(token, { accountId: item.gameUid, server: item.server });
+        if (!res.account || !res.box || !res.server) throw new Error('haneoka 没有返回这个游戏账号的 Box 数据');
+        const next = parseHaneokaTeamData(res.box, {
+            server: res.server,
+            bundle,
+            account: res.account,
+            profile: res.profile,
+        });
+        if (next.revision === 0) throw new Error('haneoka 上这个服务器的 Box 还没有保存（revision 0），记录没有改动');
+        const draft = next.draft;
+        // haneoka 没记录 TGW / 昵称 / 玩家 ID 时保留记录里现有的值，不拿空值覆盖
+        if (next.vipRank === null) draft.tgwCardRank = item.tgwCardRank;
+        if (!draft.playerName) draft.playerName = item.playerName;
+        if (!draft.playerId) draft.playerId = item.playerId ?? '';
+
+        const issues = validateDraft(bundle, draft, { skipPlayerId: false });
+        if (issues.length) {
+            throw new Error(
+                `更新后的数据没有通过校验：${issues[0]!.message}${issues.length > 1 ? `（还有 ${issues.length - 1} 处）` : ''}`
+            );
+        }
+        const saved = await gameAccountApi.patch(item.id, {
+            cards: draftCards(draft),
+            // 只覆盖乐队道具：haneoka API 不提供一般道具库存，不传 items 保住记录里已有的库存
+            items: { bandItems: draft.bandItems },
+            playerName: draft.playerName,
+            playerId: draft.playerId,
+            tgwCardRank: draft.tgwCardRank,
+        });
+        if (typed) {
+            setHaneokaToken(item.id, token);
+            haneokaHasStored[item.id] = true;
+        }
+        haneokaTokenDrafts[item.id] = '';
+        replaceItem(saved.account);
+        toast.success(
+            `已从 haneoka 更新：成员卡 ${draft.members.length} 张、留影卡 ${draft.supports.length} 张、角色 ${draft.characters.length} 位`
+        );
+    } catch (e) {
+        toast.error(e instanceof Error ? e.message : '从 haneoka 更新失败');
+    } finally {
+        busyId.value = null;
+    }
+}
+
 /** 导出成 haneoka 组队工具的卡库 JSON（服务端生成，客户端只负责存文件） */
 async function exportHaneoka(item: GameAccountSummary): Promise<void> {
     busyId.value = item.id;
@@ -136,6 +224,20 @@ async function exportHaneoka(item: GameAccountSummary): Promise<void> {
         const payload = await gameAccountApi.exportHaneoka(item.id);
         downloadHaneokaJson(payload);
         toast.success(`已导出 haneoka 卡库 JSON（${payload.server} 区）`);
+    } catch (e) {
+        toast.error(apiErrorMessage(e, '导出失败'));
+    } finally {
+        busyId.value = null;
+    }
+}
+
+/** 导出成 StarMoe Box 的本地备份 JSON（`starmoe-{intl|jp}-{profileId}.json`），可在 StarMoe Box 里重新导入 */
+async function exportStarmoeBox(item: GameAccountSummary): Promise<void> {
+    busyId.value = item.id;
+    try {
+        const payload = await gameAccountApi.exportStarmoeBox(item.id);
+        downloadText(payload.text, payload.fileName);
+        toast.success(`已导出 StarMoe Box JSON（${payload.saveServer === 'jp' ? '日服' : '国际服'}）`);
     } catch (e) {
         toast.error(apiErrorMessage(e, '导出失败'));
     } finally {
@@ -223,6 +325,7 @@ async function doDelete(): Promise<void> {
     busyId.value = item.id;
     try {
         await gameAccountApi.remove(item.id);
+        if (item.packageId === HANEOKA_API_PACKAGE_ID) clearHaneokaToken(item.id);
         const res = await gameAccountApi.mine();
         emit('changed', res);
         emit('bindChanged');
@@ -300,7 +403,7 @@ async function doDelete(): Promise<void> {
                         size="sm"
                         :loading="busyId === item.id"
                         :disabled="!item.gameUid"
-                        :title="item.gameUid ? '' : '这条记录没有游戏 UID（手动 / 截图 / haneoka 来源），绑不了号；要在 bot 里用这个账号，请导入一次账号包'"
+                        :title="item.gameUid ? '' : '这条记录没有游戏 UID（手动 / 截图等来源），绑不了号；要在 bot 里用这个账号，请导入一次账号包或 haneoka API 账号'"
                         @click="bind(item)"
                     >
                         绑定为我的游戏账号
@@ -320,6 +423,15 @@ async function doDelete(): Promise<void> {
                     >
                         bot 绑定码
                     </BaseButton>
+                    <BaseButton
+                        size="sm"
+                        variant="ghost"
+                        :disabled="busyId === item.id || !item.gameUid"
+                        :title="item.gameUid ? '导出 StarMoe Box 可重新导入的本地备份 JSON（starmoe-{intl|jp}-{玩家ID}.json）' : '这条记录没有游戏账号 UID（手动 / 截图等来源），导不了 StarMoe Box 备份；请先导入一次账号包或 haneoka API 账号'"
+                        @click="exportStarmoeBox(item)"
+                    >
+                        导出 StarMoe Box JSON
+                    </BaseButton>
                     <BaseButton size="sm" variant="ghost" :disabled="busyId === item.id" @click="exportHaneoka(item)">
                         导出 haneoka JSON
                     </BaseButton>
@@ -330,7 +442,7 @@ async function doDelete(): Promise<void> {
             </div>
 
             <!-- 玩家 ID: bot 侧靠它把「查玩家 / b25 / 组卡 / 绑定」对上号; 存档里读不到, 由用户按账号填。
-                 只有账号包导入的记录（gameUid 非空）能填: 手动 / 截图 / haneoka 来源没有可核对的账号身份,
+                 只有带游戏账号身份的记录（gameUid 非空：存档包 / haneoka API）能填: 手动 / 截图等来源没有可核对的账号身份,
                  放任填 ID 就会认领到别人的查档记录（服务端同样拦）。遗留的误填只留一个「清除」。 -->
             <div class="pid-row">
                 <span class="xs muted">玩家 ID（bot 绑定与查档用）</span>
@@ -354,7 +466,7 @@ async function doDelete(): Promise<void> {
                 </template>
                 <template v-else>
                     <span class="xs mono muted">{{ item.playerId || '未填' }}</span>
-                    <span class="xs muted">手动 / 截图 / haneoka 添加的记录填不了 —— 没有可核对的游戏账号；要按玩家 ID 查档或绑到 QQ，请导入一次账号包</span>
+                    <span class="xs muted">手动 / 截图等来源填不了 —— 没有可核对的游戏账号；要按玩家 ID 查档或绑到 QQ，请导入一次账号包或 haneoka API 账号</span>
                     <BaseButton
                         v-if="item.playerId"
                         size="sm"
@@ -366,6 +478,25 @@ async function doDelete(): Promise<void> {
                         清除
                     </BaseButton>
                 </template>
+            </div>
+
+            <!-- haneoka API 记录的快捷更新：留空使用本机已储存的令牌，或输入新令牌覆盖已储存的令牌再更新 -->
+            <div v-if="item.packageId === HANEOKA_API_PACKAGE_ID" class="haneoka-row">
+                <span class="xs muted">haneoka API 更新</span>
+                <input
+                    v-model="haneokaTokenDrafts[item.id]"
+                    class="pid-input mono"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    :placeholder="haneokaHasStored[item.id] ? '留空使用本机已储存的令牌，或输入新令牌' : '本机没有储存令牌，请粘贴新令牌（hnk_…）'"
+                    :disabled="busyId === item.id"
+                    @keydown.enter="refreshHaneoka(item)"
+                />
+                <BaseButton size="sm" :loading="busyId === item.id" :disabled="busyId === item.id" @click="refreshHaneoka(item)">
+                    更新
+                </BaseButton>
+                <span class="xs muted">令牌只保存在本机浏览器，不上传本站服务器</span>
             </div>
 
             <!-- key 带上 updatedAt：编辑/换服后明细要整个重拉（AccountDataView 自己按实例缓存） -->
@@ -451,6 +582,8 @@ async function doDelete(): Promise<void> {
 
 /* 玩家 ID 行: 输入框 + 保存 */
 .pid-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.haneoka-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.haneoka-row .pid-input { min-width: 240px; }
 .pid-input {
     flex: 1;
     min-width: 200px;

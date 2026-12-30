@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config';
@@ -76,7 +77,7 @@ async function mirrorSrl(field: string, srl: UpstreamSrl): Promise<Srl | undefin
     // 我们自己的存储里已经有（同一个 sha1）就直接用，不用下载
     if (srl.hash && readAsset(srl.hash, ext)) return { hash: srl.hash, url: `/sonolus/srl/${srl.hash}.${ext}` };
 
-    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    const res = await keepAliveFetch(url, { signal: AbortSignal.timeout(60_000) });
     if (!res.ok) throw new Error(`上游素材 ${field} HTTP ${res.status}`);
     const body = Buffer.from(await res.arrayBuffer());
     const rewritten = putAsset(body, ext);
@@ -177,7 +178,7 @@ async function fetchUpstreamItemOnce(kind: ItemKind, name: string, attempts: num
     for (let attempt = 1; attempt <= Math.max(1, attempts); attempt++) {
         let res: Response;
         try {
-            res = await fetch(`${mirrorBase()}/sonolus/${kind}/${encodeURIComponent(name)}`, {
+            res = await keepAliveFetch(`${mirrorBase()}/sonolus/${kind}/${encodeURIComponent(name)}`, {
                 signal: AbortSignal.timeout(ITEM_TIMEOUT_MS),
             });
         } catch (e) {

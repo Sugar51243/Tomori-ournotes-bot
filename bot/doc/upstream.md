@@ -26,6 +26,8 @@
 | `chartSite` | 谱面站清单与谱面文件 | ✓ | —— | —— |
 
 回退顺序：`DATA_SOURCE → BACKUP_SOURCE → bdon.moe`（去重，bdon 恒为最终兜底）。
+每个源只发起一次网络尝试（单源重试归零、单次超时 10s），失败就换下一个源；某个源刚出现瞬时故障（网络/超时/5xx）后冷却 30 秒，期间请求跳过它。
+**所有源都试过且失败后**才用本地快照（按源前缀落盘的旧缓存，标 `stale`）；全是干净的 4xx 时不翻快照，保留「未追踪/没有」语义。
 `PLAYER_SOURCE` 只把**玩家查询（site 角色）**的源置顶，不影响其它角色。
 
 ## 3. 公开接口（2026-12 起的官方文档）
@@ -53,7 +55,7 @@
 - 主数据 / 版本：`https://metadata.bdon.moe/current_version.json` 与
   `https://metadata.bdon.moe/{region}/master/{Master表}.json`（表名大小写敏感）；
   根 `/index.json` 有各区域**全部 master 表名**的清单，新增表（如 `MasterTryMusic`）可从那里确认。
-- 图片素材：`https://assets.bdon.moe/{region}/{locale}/…`；谱面效率：`storage.bdon.moe/moenotes/music-data/music-data.json`。
+- 图片素材：`https://storage-next.bdon.moe/moenotes-assets/current/{zh-cn|zh-tw|ja-jp|en-us|ko-kr}/…`；谱面站 `…/current/chart-site/…`；谱面效率 `…/current/music/zh-cn/music-data.json`。（2026-12-27 起统一迁至 storage-next；旧 `assets.bdon.moe/{region}/{locale}/…` 与 `storage.bdon.moe/moenotes/…` 仅保留 14 天过渡。）
 
 ### 当前活动没有挑战曲的「试炼」模式
 

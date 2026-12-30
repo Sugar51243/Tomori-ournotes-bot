@@ -31,6 +31,51 @@ export interface SensitiveWordList {
     count: number;
 }
 
+export type UsageKind = 'page' | 'api';
+
+export interface UsageDailyPoint {
+    day: string;
+    at: number;
+    page: number;
+    api: number;
+    total: number;
+}
+
+export interface UsageBreakdownItem {
+    key: string;
+    label: string;
+    hits: number;
+    today: number;
+    share: number;
+}
+
+export interface UsageReport {
+    days: number;
+    tzOffsetMinutes: number;
+    fromMs: number;
+    toMs: number;
+    todayStartAt: number;
+    summary: {
+        total: number;
+        page: number;
+        api: number;
+        today: { total: number; page: number; api: number };
+        yesterday: { total: number; page: number; api: number };
+        peak: { day: string; at: number; total: number };
+    };
+    daily: UsageDailyPoint[];
+    breakdown: {
+        pages: UsageBreakdownItem[];
+        apis: UsageBreakdownItem[];
+    };
+    focus?: {
+        kind: UsageKind;
+        key: string;
+        label: string;
+        points: Array<{ day: string; at: number; hits: number }>;
+    };
+}
+
 export const adminApi = {
     stats: () => http.get<AdminStats>('/api/admin/stats'),
 
@@ -50,4 +95,9 @@ export const adminApi = {
 
     audit: (query: { page?: number; pageSize?: number; action?: string } = {}) =>
         http.get<Paged<AuditEntry>>('/api/admin/audit', { query }),
+
+    /** 网页数据(仅超级管理员): 页面访问与接口请求的按天序列 + 分项统计 */
+    usage: (
+        query: { days?: number; tzOffset?: number; focusKind?: UsageKind; focusName?: string } = {}
+    ) => http.get<UsageReport>('/api/admin/usage', { query }),
 };

@@ -1,4 +1,4 @@
-import { normalizePlayerObject, parsePastedText, quoteBigInts } from './decode';
+import { gunzipToText, looksLikeGzip, normalizePlayerObject, parsePastedText, quoteBigInts } from './decode';
 import { rijndaelDecryptCbc } from './rijndael';
 import { looksLikeZip, readZip, type ZipEntry } from './zip';
 import { PackageError, type RawPlayer } from './types';
@@ -8,7 +8,9 @@ import { PackageError, type RawPlayer } from './types';
  *
  * 游戏把存档写在手机里, 每个文件都是「32 字节魔数 + 32 字节 IV + 密文」的加密块;
  * 取包工具会把它们打成一个 zip, 或者直接生成一段 `ONPKG1:` 文本。
- * 两条路都收敛到同一种输出。
+ * Our Notes 1.3.1 起存档挪到了应用私有目录（普通方法读不到）, StarMoe Box 会解密后导出
+ * 一份 JSON 备份（`{ _starmoeBox, _player }`）—— 明文 JSON 条目、单个加密存档文件也都收。
+ * 所有路径最终都收敛到同一种输出。
  */
 
 /** 存档文件的头: 32 字节魔数 */
@@ -32,6 +34,11 @@ function hasMagic(bytes: Uint8Array): boolean {
     return true;
 }
 
+/** 一个文件是不是游戏加密后的存档文件（只看魔数） */
+export function looksLikeEncryptedSave(bytes: Uint8Array): boolean {
+    return hasMagic(bytes);
+}
+
 /** 去掉 32 字节一档的 PKCS#7 填充; 不合规返回 null(说明密钥或数据不对) */
 function stripPad(data: Uint8Array): Uint8Array | null {
     if (!data.length) return null;
@@ -50,6 +57,20 @@ function decryptEntry(bytes: Uint8Array): string | null {
     if (!stripped) return null;
     try {
         return new TextDecoder('utf-8', { fatal: true }).decode(stripped);
+    } catch {
+        return null;
+    }
+}
+
+/** 明文 JSON 条目（StarMoe Box 导出的备份、原始存档 JSON）—— 只认以 `{` 开头的 UTF-8 文本 */
+function plainJsonText(bytes: Uint8Array): string | null {
+    if (bytes.length > 32 * 1024 * 1024) return null;
+    let i = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3;
+    while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0a || bytes[i] === 0x0d)) i++;
+    if (bytes[i] !== 0x7b) return null;
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
         return null;
     }
@@ -108,7 +129,8 @@ export function pickPlayerFromFiles(files: ZipEntry[]): RawPlayer {
     const candidates: PlayerCandidate[] = [];
 
     for (const file of files) {
-        const text = decryptEntry(file.bytes);
+        // 先按加密存档解；解不开再当明文 JSON（StarMoe Box 导出备份）读
+        const text = decryptEntry(file.bytes) ?? plainJsonText(file.bytes);
         if (!text) continue;
         let parsed: unknown;
         try {
@@ -118,7 +140,7 @@ export function pickPlayerFromFiles(files: ZipEntry[]): RawPlayer {
         }
         if (!parsed || typeof parsed !== 'object') continue;
         const box = parsed as Record<string, unknown>;
-        // 玩家数据要么平铺, 要么在 _player 里
+        // 玩家数据要么平铺, 要么在 _player 里（StarMoe Box 备份也是 _player）
         const inner = (box._player && typeof box._player === 'object' ? box._player : box) as Record<string, unknown>;
         if (!Array.isArray(inner._memberCards) && !Array.isArray(inner._liveMusicResults)) continue;
 
@@ -137,7 +159,10 @@ export function pickPlayerFromFiles(files: ZipEntry[]): RawPlayer {
     }
 
     if (!candidates.length) {
-        throw new PackageError('这些文件里没有找到账号数据。可能选错了目录，或者这个号的存档是空的。');
+        throw new PackageError(
+            '这些文件里没有找到账号数据。可能选错了目录，或者这个号的存档是空的；' +
+                'Our Notes 1.3.1 起的存档在应用私有目录里，普通方法读不到，请参考页面上的 StarMoe Box 指引。'
+        );
     }
 
     // 按游戏账号 id 分组；没有 aid 的各自成组，避免把两个未知账号误并成一个
@@ -167,14 +192,24 @@ export async function parseZip(buffer: ArrayBuffer): Promise<RawPlayer> {
 
 /**
  * 统一入口: 文件(或一段文本) → `_player`。
- * 先看是不是 zip, 不是就按文本走(ONPKG1 / 原始 JSON)。
+ * 依次识别：zip → gzip 压缩的 JSON → 单个加密存档文件 → 文本(ONPKG1 / 原始 JSON / StarMoe Box 备份)。
  */
 export async function parseAnyPackage(input: { text?: string; file?: File; fileName?: string }): Promise<RawPlayer> {
     const { text, file } = input;
     if (file) {
-        const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-        if (looksLikeZip(head)) return parseZip(await file.arrayBuffer());
-        // 不是 zip 就当成文本(取包工具也可能让人把那段文本存成 .txt)
+        // 只读一次文件: 32MB 上限下多读一遍内存不划算
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        if (looksLikeZip(bytes)) return parseZip(buffer);
+        if (looksLikeGzip(bytes)) {
+            const decoded = await gunzipToText(bytes, '这个 gzip 文件解不开，可能下载不完整或文件损坏了。');
+            return parsePastedText(decoded);
+        }
+        if (looksLikeEncryptedSave(bytes)) {
+            // 从 Root 设备直接拷出来的单个存档文件（不用先打 zip）
+            return pickPlayerFromFiles([{ name: input.fileName || file.name || '存档', bytes }]);
+        }
+        // 不是二进制就当成文本(ONPKG1 / StarMoe Box 备份 / 原始存档 JSON，也可能被存成 .txt)
         return parsePastedText(await file.text());
     }
     if (text !== undefined) return parsePastedText(text);

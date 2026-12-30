@@ -26,6 +26,52 @@ export function difficultyLongLabel(difficulty: number): string {
 }
 
 /**
+ * 卡片稀有度（主数据 rarity 数值）→ 展示标签与配色档位。
+ * 主数据里成员卡 / 留影卡的 rarity：2 = R、3 = SR、4 = SSR、10 = EX、20 = BD。
+ */
+export type RarityTone = 'r' | 'sr' | 'ssr' | 'ex' | 'bd';
+
+export const RARITY_OPTIONS: Array<{ value: number; label: string }> = [
+    { value: 4, label: 'SSR' },
+    { value: 3, label: 'SR' },
+    { value: 2, label: 'R' },
+    { value: 20, label: 'BD' },
+    { value: 10, label: 'EX' },
+];
+
+export function rarityLabel(rarity: number): string {
+    switch (rarity) {
+        case 4:
+            return 'SSR';
+        case 3:
+            return 'SR';
+        case 2:
+            return 'R';
+        case 20:
+            return 'BD';
+        case 10:
+            return 'EX';
+        default:
+            return rarity > 0 ? String(rarity) : '';
+    }
+}
+
+export function rarityTone(rarity: number): RarityTone {
+    switch (rarity) {
+        case 4:
+            return 'ssr';
+        case 3:
+            return 'sr';
+        case 20:
+            return 'bd';
+        case 10:
+            return 'ex';
+        default:
+            return 'r';
+    }
+}
+
+/**
  * 规范化搜索难度：去重、只留 0..3，并按 `order` 排序。
  * 不传/全非法时返回空数组 —— 调用方据此决定「没有可选难度」的提示。
  */

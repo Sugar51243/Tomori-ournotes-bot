@@ -1,3 +1,4 @@
+import { keepAliveFetch } from './keepAliveFetch';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { config } from '../config';
 import { describeError, logger } from '../logger';
@@ -104,7 +105,7 @@ async function probeOnce(): Promise<void> {
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), Math.max(500, config.httpsProbeTimeoutMs));
     try {
-        const res = await fetch(target, {
+        const res = await keepAliveFetch(target, {
             method: 'GET',
             // 跟随跳转会把「另一头其实没通」伪装成成功（比如反代自己把 http 跳回 https）
             redirect: 'manual',

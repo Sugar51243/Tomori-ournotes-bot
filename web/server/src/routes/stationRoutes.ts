@@ -36,8 +36,8 @@ async function listRooms() {
 stationRouter.get(
     '/rooms',
     h(async (_req, res) => {
-        const items = await listRooms();
-        ok(res, { items, ttlSeconds: await stationRepo.stationTtlSeconds() });
+        const [items, ttlSeconds] = await Promise.all([listRooms(), stationRepo.stationTtlSeconds()]);
+        ok(res, { items, ttlSeconds });
     })
 );
 
@@ -66,8 +66,8 @@ stationRouter.post(
             timeMs: normalizeStationTime(now),
         });
 
-        const items = await listRooms();
-        ok(res, { items, ttlSeconds: await stationRepo.stationTtlSeconds() }, 201);
+        const [items, ttlSeconds] = await Promise.all([listRooms(), stationRepo.stationTtlSeconds()]);
+        ok(res, { items, ttlSeconds }, 201);
     })
 );
 

@@ -5,6 +5,7 @@ import { chartSiteAsset } from '@/config/asset';
 import type { ChartDifficulty, RawNote } from '@/types/chart';
 import { bpmSegments, sigSegments, tickAtMs } from './chartMath';
 import type { ChartEditor } from './useChartEditor';
+import NavIcon from '@/components/layout/NavIcon.vue';
 
 /**
  * 轻量试听条：播谱面音源（官方代理或作者上传的 mp3），
@@ -419,14 +420,16 @@ defineExpose({ toggle });
             class="play"
             :class="{ busy: starting }"
             :title="starting ? '正在加载音源…' : playing ? '暂停 (空格)' : '播放 (空格)'"
+            :aria-label="playing ? '暂停' : '播放'"
             @click="toggle"
         >
-            {{ starting ? '…' : playing ? '❚❚' : '▶' }}
+            <span v-if="starting" class="dots">…</span>
+            <NavIcon v-else :name="playing ? 'pause' : 'play'" :size="15" />
         </button>
 
         <span v-if="problem" class="problem xs" :title="problem">
             {{ problem }}
-            <button class="retry" @click="retryAudio">重试</button>
+            <button class="retry" @click="retryAudio"><NavIcon name="refresh" :size="11" /> 重试</button>
         </span>
 
         <span class="mono xs nowrap">{{ (ed.playheadMs.value / 1000).toFixed(2) }}s</span>
@@ -485,7 +488,10 @@ defineExpose({ toggle });
     flex-wrap: wrap;
 }
 .play {
-    width: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
     height: 26px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--accent);
@@ -494,6 +500,7 @@ defineExpose({ toggle });
     font-size: 12px;
 }
 .play.busy { opacity: 0.7; }
+.play .dots { line-height: 1; }
 /* 播放失败的原因：不能只让按钮"没反应"，得把理由摆在这儿 */
 .problem {
     display: inline-flex;
@@ -508,6 +515,9 @@ defineExpose({ toggle });
 }
 .problem .retry {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     background: none;
     border: 1px solid currentColor;
     border-radius: var(--radius-sm);

@@ -4,6 +4,7 @@ import { logger } from './logger';
 import { requireToken } from './http/auth';
 import { rateLimit, rateLimitBucketCount } from './http/rateLimit';
 import { errorHandler } from './http/errorHandler';
+import { responseGzip } from './http/responseGzip';
 import { mysqlStatus } from './db/mysql';
 import { mongoStatus } from './db/mongo';
 import { schemaReady } from './bootstrap';
@@ -19,6 +20,8 @@ export function createApp(): express.Express {
 
     // 自制谱 chart_data 有几百 KB; 上限由 DB_API_BODY_LIMIT_MB 配置
     app.use(express.json({ limit: `${config.bodyLimitMb}mb` }));
+    // 调用方(web/bot)可能跨公网访问：大 JSON 响应按需 gzip
+    app.use(responseGzip());
 
     // 极简请求日志: 只记 /v1 与慢请求
     app.use((req, res, next) => {

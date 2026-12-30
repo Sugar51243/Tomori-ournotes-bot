@@ -1,4 +1,4 @@
-import { getChartManifest, fetchChartSiteFile, isChartDifficulty, type ChartDifficulty } from './chartSource';
+import { getChartManifest, fetchChartSiteFile, parseChartSiteJson, isChartDifficulty, type ChartDifficulty } from './chartSource';
 import { AppError } from '../http/errors';
 import { logger, describeError } from '../logger';
 
@@ -44,6 +44,8 @@ export interface NoteSkinPack {
     arrows: Record<'Normal' | 'Left' | 'Right', Array<{ maxWidth: number; sprite: string }>>;
     /** 判定线/引导线颜色（取自皮肤定义） */
     guideColor?: string;
+    /** 单键中心纹样（TapNoteAsset._centerMarkSprite，宽单键上叠的半透明标记） */
+    tapDecoration?: string;
 }
 
 interface RawSprite {
@@ -108,10 +110,30 @@ function colorOf(v: unknown): string | undefined {
     return `rgba(${to255(c.r)}, ${to255(c.g ?? 0)}, ${to255(c.b ?? 0)}, ${(c.a ?? 1).toFixed(2)})`;
 }
 
+const skinCache = new Map<string, { at: number; value: NoteSkinPack | undefined }>();
+const SKIN_CACHE_TTL_MS = 30 * 60 * 1000;
+const SKIN_MISS_TTL_MS = 60 * 1000;
+const SKIN_CACHE_MAX = 128;
+
 /** 取该曲该难度的音符皮肤包；谱面站没带皮肤就返回 undefined */
 export async function getNoteSkinPack(musicId: number, difficulty: string): Promise<NoteSkinPack | undefined> {
     if (!isChartDifficulty(difficulty)) return undefined;
     const diff = difficulty as ChartDifficulty;
+    const cacheKey = `${musicId}|${diff}`;
+    const cached = skinCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < (cached.value ? SKIN_CACHE_TTL_MS : SKIN_MISS_TTL_MS)) return cached.value;
+    const value = await loadNoteSkinPack(musicId, diff);
+    skinCache.delete(cacheKey);
+    skinCache.set(cacheKey, { at: Date.now(), value });
+    while (skinCache.size > SKIN_CACHE_MAX) {
+        const oldest = skinCache.keys().next().value;
+        if (oldest === undefined || oldest === cacheKey) break;
+        skinCache.delete(oldest);
+    }
+    return value;
+}
+
+async function loadNoteSkinPack(musicId: number, diff: ChartDifficulty): Promise<NoteSkinPack | undefined> {
     const manifest = await getChartManifest(musicId, diff);
     const entry = manifest.files?.['livenotes/notes.json'] as { parts?: Array<[string, string, number?]> } | undefined;
     const skinPart = entry?.parts?.find(([name]) => name === 'noteSkin');
@@ -120,9 +142,9 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
     let json: Record<string, unknown>;
     try {
         const raw = await fetchChartSiteFile(skinPart[1]);
-        json = JSON.parse(raw.body.toString('utf8')) as Record<string, unknown>;
+        json = parseChartSiteJson(raw.body) as Record<string, unknown>;
     } catch (e) {
-        logger('noteSkin', `皮肤部件解析失败 ${musicId}/${difficulty}: ${describeError(e)}`, 'warn');
+        logger('noteSkin', `皮肤部件解析失败 ${musicId}/${diff}: ${describeError(e)}`, 'warn');
         return undefined;
     }
 
@@ -154,12 +176,17 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
     if (!first?.texture) return undefined;
     const atlasEntry = manifest.files?.[`livenotes/${first.texture}`] as { asset?: string } | undefined;
     if (!atlasEntry?.asset) {
-        logger('noteSkin', `皮肤图集不在清单里 ${musicId}/${difficulty}: ${first.texture}`, 'warn');
+        logger('noteSkin', `皮肤图集不在清单里 ${musicId}/${diff}: ${first.texture}`, 'warn');
         return undefined;
     }
 
+    // 单键中心纹样（TapNoteAsset._centerMarkSprite）：宽单键上叠的官方标记
+    const tapUnit = json.TapNoteAsset as { _centerMarkSprite?: RawSprite } | undefined;
+    const tapDecoration = tapUnit?._centerMarkSprite?.sprite;
+
     // 只把用到的精灵发给前端
     const used = new Set<string>([...Object.values(bodies), ...Object.values(arrows).flatMap(list => list.map(a => a.sprite))]);
+    if (tapDecoration && defs.has(tapDecoration)) used.add(tapDecoration);
     const sprites: Record<string, SpriteRect> = {};
     for (const name of used) {
         const d = defs.get(name);
@@ -175,6 +202,7 @@ export async function getNoteSkinPack(musicId: number, difficulty: string): Prom
         bodies,
         arrows,
         guideColor: colorOf(json.GuideLineColor),
+        tapDecoration: tapDecoration && defs.has(tapDecoration) ? tapDecoration : undefined,
     };
 }
 

@@ -4,8 +4,7 @@ import { ok } from '../utils/response';
 import { optInt } from '../http/validate';
 import { AppError } from '../http/errors';
 import { normalizeServer, isCutoffTier, SERVER_LIST, SERVER_LABELS, type CutoffTier } from '../constants';
-import { listCutoffEvents } from '../db/repos/cutoffRepo';
-import { getSeries } from '../services/cutoffService';
+import { getSeries, getCutoffEvents } from '../services/cutoffService';
 
 /**
  * 榜线。数值经数据库 API 读取(bot 采样的榜线表), 前端自己画交互图 ——
@@ -29,7 +28,7 @@ cutoffRouter.get(
     h(async (req, res) => {
         const server = serverOf(req.query.server);
         const limit = optInt(req.query as Record<string, unknown>, 'limit', { min: 1, max: 100, def: 30 }) ?? 30;
-        const items = await listCutoffEvents(server, limit);
+        const items = await getCutoffEvents(server, limit);
         ok(res, { server, items });
     })
 );

@@ -20,6 +20,20 @@ import {
     type Viewport,
 } from './canvasView';
 import { SNAP_OPTIONS, barAtTick, barTicksIn, bpmSegments, gridTicksOf, groupSelectionRows, lineKindOf, msAtTick, noteTick, sigSegments, snapTick, tickAtMs, tickOfBarFrac, type BpmPoint } from './chartMath';
+import {
+    NODE_OPS,
+    PLAYFIELD,
+    bodySpriteFor,
+    drawCriticalGlow,
+    drawFlickArrow,
+    drawNodeNote,
+    drawSkinSprite,
+    drawTapDecoration,
+    fallbackFillOf,
+    isFlickOp,
+    withAlpha,
+    type NoteSkinImage,
+} from './noteSkinDraw';
 import type { ChartEditor } from './useChartEditor';
 
 /**
@@ -37,14 +51,14 @@ const props = defineProps<{
     waveform?: { peaks: Float32Array; durationMs: number } | null;
     /** 官方音符皮肤（精灵表）与已载入的图集；拿不到就退回色块画法 */
     skin?: NoteSkinPack | null;
-    skinImage?: HTMLImageElement | null;
+    skinImage?: NoteSkinImage | null;
 }>();
 
-/** 开了官方皮肤时音符画多高：跟游戏比例一致（约一条轨道的宽度），命中区同步 */
+/** 开了官方皮肤时音符画多高：跟游戏比例一致（约 0.86 条轨道宽，与 bot 预览同口径），命中区同步 */
 const noteH = computed(() => {
     if (!props.skin || !props.skinImage || !ed.tool.value.showSkin) return NOTE_H;
     const laneW = size.value.w / Math.max(1, ed.chart.value.laneCount);
-    return Math.max(8, Math.min(26, laneW * 0.95));
+    return Math.max(8, Math.min(26, laneW * 0.86));
 });
 const emit = defineEmits<{ (e: 'seek', ms: number): void; (e: 'timing'): void }>();
 
@@ -188,25 +202,27 @@ function drawBpmMarkers(ctx: CanvasRenderingContext2D, v: Viewport, w: number): 
 // ---------------- 绘制 ----------------
 
 let raf = 0;
-let colors = readColors();
-
-function readColors() {
-    const st = getComputedStyle(document.documentElement);
-    const v = (name: string, fallback: string) => st.getPropertyValue(name).trim() || fallback;
-    return {
-        bg: v('--bg-elev-1', '#16161c'),
-        lane: v('--bg-elev-3', '#242430'),
-        border: v('--border', '#333'),
-        borderSubtle: v('--border-subtle', '#2a2a33'),
-        accent: v('--accent', '#ff6b9d'),
-        accent2: v('--accent-2', '#57c8f5'),
-        accent3: v('--accent-3', '#b388ff'),
-        text: v('--text', '#eee'),
-        mute: v('--text-mute', '#777'),
-        ok: v('--ok', '#5ec97a'),
-        warn: v('--warn', '#ffb454'),
-    };
-}
+/**
+ * 画布配色**固定为深色演奏区**，不跟随页面主题：
+ * 官方音符皮肤是照着深色舞台调的，浅色主题的白底会把浅色渐变音符冲得几乎看不清；
+ * haneoka 的谱面编辑器同样固定深色舞台。底色调自官方 lane_base（见 noteSkinDraw.PLAYFIELD）。
+ */
+const colors = {
+    bg: PLAYFIELD.bg,
+    ruler: PLAYFIELD.ruler,
+    lane: PLAYFIELD.lane,
+    border: PLAYFIELD.border,
+    borderSubtle: PLAYFIELD.borderSubtle,
+    accent: PLAYFIELD.accent,
+    accent2: PLAYFIELD.accent2,
+    accent3: PLAYFIELD.accent3,
+    text: PLAYFIELD.text,
+    mute: PLAYFIELD.mute,
+    ok: PLAYFIELD.ok,
+    warn: PLAYFIELD.warn,
+    slide: PLAYFIELD.slide,
+    guide: PLAYFIELD.guide,
+};
 
 function requestDraw(): void {
     if (raf) return;
@@ -542,7 +558,7 @@ function draw(): void {
     }
 
     // 顶部标尺
-    ctx.fillStyle = colors.lane;
+    ctx.fillStyle = colors.ruler;
     ctx.fillRect(0, 0, w, RULER_H);
     ctx.strokeStyle = colors.border;
     ctx.beginPath();
@@ -592,13 +608,6 @@ function drawWaveform(ctx: CanvasRenderingContext2D, v: Viewport, w: number, h: 
     ctx.restore();
 }
 
-function withAlpha(hex: string, a: number): string {
-    const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return hex;
-    const n = parseInt(m[1], 16);
-    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
-}
-
 /**
  * 选区摘要：选了哪几个键、几行、行形状（`2-1-2` 这种）。
  * 行分组用的是「连成滑条」同一套口径（groupSelectionRows），所以这句话就是连线的预告。
@@ -642,10 +651,10 @@ function drawSlideBands(ctx: CanvasRenderingContext2D, v: Viewport, laneCount: n
         if (pts.length < 2) continue;
         const selected = line.lineId === ed.selectedLineId.value;
         const guide = lineKindOf(line, chart.notes) === 'guide';
-        const tint = guide ? colors.accent3 : colors.accent2;
+        const tint = guide ? colors.guide : colors.slide;
         ctx.save();
         if (guide) ctx.setLineDash([5, 4]);
-        ctx.fillStyle = withAlpha(tint, selected ? 0.28 : guide ? 0.10 : 0.18);
+        ctx.fillStyle = withAlpha(tint, selected ? 0.30 : guide ? 0.12 : 0.20);
         ctx.strokeStyle = withAlpha(tint, selected ? 0.9 : guide ? 0.55 : 0.5);
         ctx.lineWidth = selected ? 1.6 : 1;
         ctx.beginPath();
@@ -664,73 +673,14 @@ function drawSlideBands(ctx: CanvasRenderingContext2D, v: Viewport, laneCount: n
     }
 }
 
-/** 官方皮肤里这颗音符该用哪个主体精灵（拿不到就返回 undefined，退回色块画法） */
-function bodySpriteOf(n: RawNote): string | undefined {
-    const bodies = props.skin?.bodies;
-    if (!bodies) return undefined;
-    // 划键身体按方向取素材（左划绿 / 右划粉红 / 无方向金），与游戏一致
-    const flickBody = () =>
-        n.direction === 'Left' ? (bodies.flickLeft ?? bodies.flick) : n.direction === 'Right' ? (bodies.flickRight ?? bodies.flick) : bodies.flick;
-    switch (n.op) {
-        case 1:
-            return bodies.tap;
-        case 20:
-            return bodies.slide;
-        case 21:
-            return bodies.slideConnect;
-        case 22:
-            return bodies.slideEnd;
-        case 40:
-        case 41:
-        case 42:
-            // 滑条头尾的划键（op41/42）也用划键素材——它们在游戏里就是划键
-            return flickBody();
-        case 60:
-        case 61:
-        case 62:
-        case 63:
-            return bodies.trace;
-        default:
-            // 辅助点/引导：拿最接近的主体精灵画个虚影（op101 判定但不显示，也归这里）
-            return bodies.tap;
-    }
-}
-
 /** 当前画笔对应的官方精灵（幽灵预览用）：没皮肤 / 关掉了返回 undefined，退回色块预览 */
-function brushSprite(): { pack: NoteSkinPack; sp: NoteSkinSprite; img: HTMLImageElement } | undefined {
+function brushSprite(): { pack: NoteSkinPack; sp: NoteSkinSprite; img: NoteSkinImage } | undefined {
     const skin = props.skin;
     const img = props.skinImage;
     if (!skin || !img || !ed.tool.value.showSkin) return undefined;
-    const name = bodySpriteOf({ op: ed.tool.value.op } as RawNote);
+    const name = bodySpriteFor(skin, ed.tool.value.op);
     const sp = name ? skin.sprites[name] : undefined;
     return sp ? { pack: skin, sp, img } : undefined;
-}
-
-/**
- * Unity 的精灵矩形是**左下原点**，图集 PNG 是左上原点 —— 采样前必须垂直翻转。
- * 不翻会采到相邻素材：tap 变黄绿渐变、滑条变灰条纹、trace/slideEnd 整块透明。
- * （bot 的 OurNotesPreview 出图代码同此规则。）
- */
-function spriteY(pack: NoteSkinPack, sp: NoteSkinSprite): number {
-    return pack.atlasHeight - (sp.y + sp.height);
-}
-
-/** 九宫格横向拉伸：宽音符用左右边框、中间拉长；窄音符直接整张 */
-function drawSkinSprite(ctx: CanvasRenderingContext2D, pack: NoteSkinPack, img: HTMLImageElement, sp: NoteSkinSprite, x: number, y: number, w: number, h: number): void {
-    const { x: sx, width: sw, height: sh } = sp;
-    if (sw <= 0 || sh <= 0) return;
-    const sy = spriteY(pack, sp);
-    const l = Math.min(sp.borderLeft, sw / 2);
-    const r = Math.min(sp.borderRight, sw / 2);
-    if (w <= l + r + 1 || l === 0 || r === 0) {
-        ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
-        return;
-    }
-    const midW = w - l - r;
-    const smidW = sw - l - r;
-    ctx.drawImage(img, sx, sy, l, sh, x, y, l, h);
-    ctx.drawImage(img, sx + l, sy, smidW, sh, x + l, y, midW, h);
-    ctx.drawImage(img, sx + sw - r, sy, r, sh, x + w - r, y, r, h);
 }
 
 /**
@@ -755,56 +705,17 @@ function drawNote(ctx: CanvasRenderingContext2D, n: RawNote, v: Viewport, laneCo
     if (b.y + b.h < RULER_H || b.y > v.height + RULER_H) return;
     const selected = ed.selection.value.has(n.id);
     const combo = isComboOp(n.op);
-
-    // 有官方皮肤就用官方精灵画（游戏里长什么样，这里就什么样）
-    const skin = props.skin;
-    const img = props.skinImage;
-    let drewSkin = false;
-    if (skin && img && ed.tool.value.showSkin && !combo) {
-        const name = bodySpriteOf(n);
-        const sp = name ? skin.sprites[name] : undefined;
-        if (sp) {
-            if (INVISIBLE_OPS.has(n.op)) {
-                // 隐藏点：不画游戏精灵（那套素材是给判定音符看的），用虚框标出位置
-                drawGhostBox(ctx, b.x, b.y, b.w, b.h);
-                drewSkin = true;
-            } else {
-                ctx.save();
-                drawSkinSprite(ctx, skin, img, sp, b.x, b.y, b.w, b.h);
-                // 划键箭头：按宽度选素材（同游戏：窄音符用短箭头），叠在音符上
-                if (n.op === 40 || n.op === 41 || n.op === 42) {
-                    const dir = (n.direction ?? 'Normal') as 'Normal' | 'Left' | 'Right';
-                    const lanes = n.laneEndFloat - n.laneStartFloat + 1;
-                    const pick = skin.arrows[dir]?.find(a => lanes <= a.maxWidth) ?? skin.arrows[dir]?.slice(-1)[0];
-                    const asp = pick ? skin.sprites[pick.sprite] : undefined;
-                    if (asp && asp.width > 0) {
-                        // 高度略大于音符（与游戏一致），宽度按素材固有比例 —— 素材已按音符宽度分档，不会过度拉伸
-                        const ah = h * 1.3;
-                        const aw = (asp.width / asp.height) * ah;
-                        const cx = b.x + b.w / 2;
-                        const cy = b.y + b.h / 2;
-                        const asy = spriteY(skin, asp);
-                        if (dir === 'Left') {
-                            // 左划素材与右划同形（都朝右）：水平镜像让箭头指向滑动方向
-                            ctx.save();
-                            ctx.translate(cx, cy);
-                            ctx.scale(-1, 1);
-                            ctx.drawImage(img, asp.x, asy, asp.width, asp.height, -aw / 2, -ah / 2, aw, ah);
-                            ctx.restore();
-                        } else {
-                            ctx.drawImage(img, asp.x, asy, asp.width, asp.height, cx - aw / 2, cy - ah / 2, aw, ah);
-                        }
-                    }
-                }
-                ctx.restore();
-                drewSkin = true;
-            }
-        }
-    }
+    const hidden = INVISIBLE_OPS.has(n.op);
+    const skin = props.skin ?? null;
+    const img = props.skinImage ?? null;
+    const useSkin = !!skin && !!img && ed.tool.value.showSkin;
+    const laneW = v.width / Math.max(1, laneCount);
+    const dir = (n.direction === 'Left' || n.direction === 'Right' ? n.direction : 'Normal') as 'Normal' | 'Left' | 'Right';
+    const lanes = n.laneEndFloat - n.laneStartFloat + 1;
 
     ctx.save();
     if (combo) {
-        // combo 点（op120）游戏里同样不画 —— 与隐藏点一样先给虚框，菱形叠在框里做区分
+        // combo 点（op120/121）游戏里同样不画 —— 与隐藏点一样先给虚框，菱形叠在框里做区分
         drawGhostBox(ctx, b.x, b.y, b.w, b.h);
         const cx = b.x + b.w / 2;
         const cy = b.y + b.h / 2;
@@ -817,50 +728,38 @@ function drawNote(ctx: CanvasRenderingContext2D, n: RawNote, v: Viewport, laneCo
         ctx.lineTo(cx - r, cy);
         ctx.closePath();
         ctx.fill();
-    } else if (!drewSkin) {
-        // 注意 op101 是"判定但不显示"，画成隐藏态便于在编辑器里看见它
-        const hidden = INVISIBLE_OPS.has(n.op) || combo;
-        const flick = n.op === 40 || n.op === 41 || n.op === 42;
-        const slide = n.op === 20 || n.op === 21 || n.op === 22;
-        const trace = n.op === 60 || n.op === 61 || n.op === 63;
-        ctx.fillStyle = hidden
-            ? withAlpha(colors.mute, 0.3)
-            : trace
-              ? withAlpha(colors.accent3, 0.7)
-              : slide
-                ? withAlpha(colors.accent2, 0.9)
-                : flick
-                  ? withAlpha(colors.warn, 0.9)
-                  : withAlpha(colors.accent, 0.9);
-        roundRect(ctx, b.x, b.y, b.w, b.h, 4);
-        ctx.fill();
-        if (hidden) {
-            // 与有皮肤那条路径一致：虚框（填充已在上面画过，这里补描边）
-            ctx.setLineDash([3, 2]);
-            ctx.strokeStyle = withAlpha(colors.mute, 0.8);
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.setLineDash([]);
+    } else if (hidden) {
+        // 隐藏点（combo / 隐藏 / 轨迹辅助点）：不画游戏精灵，用虚框标出位置
+        drawGhostBox(ctx, b.x, b.y, b.w, b.h);
+    } else if (NODE_OPS.has(n.op)) {
+        // 长条中继 / 轨迹点：比普通键小的加亮节点（与 bot 预览同口径）
+        drawNodeNote(ctx, skin, img, n.op, n.direction, b.x, b.y, b.w, b.h, laneW, useSkin);
+    } else {
+        let drewSkin = false;
+        if (useSkin && skin && img) {
+            const name = bodySpriteFor(skin, n.op, n.direction);
+            const sp = name ? skin.sprites[name] : undefined;
+            if (sp) {
+                ctx.save();
+                drawSkinSprite(ctx, skin, img, sp, b.x, b.y, b.w, b.h);
+                // 宽单键中心纹样（TapNoteAsset._centerMarkSprite）
+                if (n.op === 1) drawTapDecoration(ctx, skin, img, b.x, b.y, b.w, b.h, laneW);
+                // 划键箭头：按宽度选素材（窄键短箭头、宽键长箭头），左划水平镜像
+                if (isFlickOp(n.op)) drawFlickArrow(ctx, skin, img, b.x + b.w / 2, b.y + b.h / 2, dir, lanes, h);
+                ctx.restore();
+                drewSkin = true;
+            }
         }
-        // 滑动箭头：往 direction 指的方向画个小三角
-        if (flick && b.w > 12) {
-            ctx.fillStyle = withAlpha('#ffffff', 0.85);
-            const dir = n.direction === 'Left' ? -1 : 1;
-            const cx = b.x + b.w / 2 + dir * Math.min(6, b.w / 4);
-            const cy = b.y + b.h / 2;
-            ctx.beginPath();
-            ctx.moveTo(cx + dir * 3, cy);
-            ctx.lineTo(cx - dir * 3, cy - 3.5);
-            ctx.lineTo(cx - dir * 3, cy + 3.5);
-            ctx.closePath();
+        if (!drewSkin) {
+            // 色块兜底（没拿到皮肤 / 关掉了官方皮肤）：配色采样自官方精灵
+            ctx.fillStyle = fallbackFillOf(n.op, n.direction);
+            roundRect(ctx, b.x, b.y, b.w, b.h, 4);
             ctx.fill();
+            if (isFlickOp(n.op)) {
+                drawFlickArrow(ctx, useSkin ? skin : null, useSkin ? img : null, b.x + b.w / 2, b.y + b.h / 2, dir, lanes, h);
+            }
         }
-        if (n.critical) {
-            ctx.strokeStyle = '#ffd166';
-            ctx.lineWidth = 1.6;
-            roundRect(ctx, b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1, 4);
-            ctx.stroke();
-        }
+        if (n.critical) drawCriticalGlow(ctx, b.x, b.y, b.w, b.h);
     }
     if (selected) {
         // 白描边 + accent 外圈（压在官方皮肤上也要看得清），右上角再挂一个序号角标 ——
@@ -1295,7 +1194,6 @@ function onWheel(e: WheelEvent): void {
 // ---------------- 尺寸与重绘 ----------------
 
 let ro: ResizeObserver | null = null;
-let themeObserver: MutationObserver | null = null;
 
 function resize(): void {
     const el = host.value;
@@ -1317,15 +1215,9 @@ onMounted(() => {
     ro = new ResizeObserver(resize);
     if (host.value) ro.observe(host.value);
     resize();
-    themeObserver = new MutationObserver(() => {
-        colors = readColors();
-        requestDraw();
-    });
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 });
 onBeforeUnmount(() => {
     ro?.disconnect();
-    themeObserver?.disconnect();
     if (raf) cancelAnimationFrame(raf);
 });
 

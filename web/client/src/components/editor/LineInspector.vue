@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { isComboOp, opLabel, type RawNote } from '@/types/chart';
 import { SNAP_OPTIONS, groupSelectionRows, lineKindOf, type SnapKey } from './chartMath';
 import type { ChartEditor } from './useChartEditor';
+import NavIcon from '@/components/layout/NavIcon.vue';
 
 /**
  * 长条 / 轨迹线面板：把选中的键连成长条、在「长条 ↔ 轨迹」之间整条转换、重算插值、删整条。
@@ -179,12 +180,12 @@ const segmentIndex = computed(() => {
         <!-- 画布上点带子选中的那一段：Delete（或这个按钮）断开 -->
         <div v-if="segmentIndex > 0" class="seg">
             <span class="xs">已选中第 {{ segmentIndex }} 段连接</span>
-            <button class="mini-btn danger" @click="ed.breakSegment()">断开这一段</button>
+            <button class="mini-btn danger" @click="ed.breakSegment()"><NavIcon name="unlink" :size="12" /> 断开这一段</button>
         </div>
 
         <div class="actions">
             <button class="mini-btn" :disabled="!selectionReady && !line" @click="connect">
-                {{ line ? '重连选中音符' : '连成长条' }}
+                <NavIcon name="link" :size="12" /> {{ line ? '重连选中音符' : '连成长条' }}
             </button>
             <button
                 class="mini-btn"
@@ -192,7 +193,7 @@ const segmentIndex = computed(() => {
                 title="把选中的键并进这条线当节点：多做几次就能拼出多头单尾 / 单头多尾 / 重叠；再把节点的 op 改成 长条头/长条尾 即可"
                 @click="line && ed.mergeIntoLine(line.lineId)"
             >
-                并入选中
+                <NavIcon name="plus" :size="12" /> 并入选中
             </button>
             <button
                 class="mini-btn"
@@ -204,10 +205,10 @@ const segmentIndex = computed(() => {
                 "
                 @click="convert"
             >
-                {{ kind === 'guide' ? '转回长条' : '转成轨迹' }}
+                <NavIcon name="flip" :size="12" /> {{ kind === 'guide' ? '转回长条' : '转成轨迹' }}
             </button>
-            <button class="mini-btn" :disabled="!line" @click="line && ed.reinterpolate(line.lineId, step)">重算插值</button>
-            <button class="mini-btn danger" :disabled="!line" @click="line && ed.deleteLine(line.lineId)">删除整条</button>
+            <button class="mini-btn" :disabled="!line" @click="line && ed.reinterpolate(line.lineId, step)"><NavIcon name="refresh" :size="12" /> 重算插值</button>
+            <button class="mini-btn danger" :disabled="!line" @click="line && ed.deleteLine(line.lineId)"><NavIcon name="trash" :size="12" /> 删除整条</button>
         </div>
     </div>
 </template>
@@ -275,12 +276,17 @@ select {
 .mini-btn {
     flex: 1;
     min-width: 80px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
     background: var(--bg-elev-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     color: var(--text-dim);
     padding: 4px;
     font-size: var(--text-xs);
+    white-space: nowrap;
 }
 .mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .mini-btn.danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }

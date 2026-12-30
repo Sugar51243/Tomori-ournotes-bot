@@ -3,6 +3,7 @@ import { config } from '../config';
 import {
     getChartManifest,
     fetchChartSiteFile,
+    parseChartSiteJson,
     isChartDifficulty,
     type ChartDifficulty,
     type ChartManifest,
@@ -31,7 +32,7 @@ interface FileEntry {
     asset?: string;
     size?: number;
     stored?: number;
-    parts?: Array<[string, string, number?]>;
+    parts?: Array<[string, string, number?, number?]>;
 }
 
 export interface CustomManifestResult {
@@ -64,8 +65,13 @@ function copyFiles(source: Record<string, unknown> | undefined, prefix: string):
     for (const [logical, raw] of Object.entries(source ?? {})) {
         const entry = raw as FileEntry;
         if (entry.parts) {
+            // 第 4 元素是 gz 预压缩部件的存储字节数（播放器按它判断要不要解压）—— 必须原样保留
             files[logical] = {
-                parts: entry.parts.map(([k, p, s]) => (s === undefined ? [k, rewritePath(p, prefix)] : [k, rewritePath(p, prefix), s])),
+                parts: entry.parts.map(([k, p, s, stored]) =>
+                    stored === undefined
+                        ? [k, rewritePath(p, prefix), s]
+                        : [k, rewritePath(p, prefix), s, stored]
+                ),
                 ...(entry.stored !== undefined ? { stored: entry.stored } : {}),
                 ...(entry.size !== undefined ? { size: entry.size } : {}),
             };
@@ -91,8 +97,12 @@ function copyFiles(source: Record<string, unknown> | undefined, prefix: string):
  */
 async function swapFlacFiles(files: Record<string, FileEntry>): Promise<boolean> {
     let complete = true;
-    for (const [logical, entry] of Object.entries(files)) {
-        const next = await rewriteFlacEntry(entry);
+    // 并行转码：音效是 8 个独立的 FLAC，串行时冷启动要把 8 次下载+解码一个个等完
+    const results = await Promise.all(
+        Object.entries(files).map(async ([logical, entry]) => [logical, await rewriteFlacEntry(entry)] as const)
+    );
+    for (const [logical, next] of results) {
+        const entry = files[logical];
         if (next === entry && entry.asset && isFlacPath(entry.asset)) complete = false;
         files[logical] = next;
     }
@@ -104,7 +114,7 @@ async function readLiveJson(manifest: ChartManifest): Promise<Record<string, unk
     if (!entry?.asset) throw AppError.upstream('这首歌的谱面清单里没有 live.json');
     const out = await fetchChartSiteFile(entry.asset);
     try {
-        return JSON.parse(out.body.toString('utf8')) as Record<string, unknown>;
+        return parseChartSiteJson(out.body) as Record<string, unknown>;
     } catch {
         throw AppError.upstream('live.json 解析失败');
     }
@@ -192,7 +202,7 @@ export async function buildCustomLiveAudio(row: ChartRow): Promise<string> {
     const out = await fetchChartSiteFile(entry.asset);
     let liveAudio: Record<string, unknown>;
     try {
-        liveAudio = JSON.parse(out.body.toString('utf8')) as Record<string, unknown>;
+        liveAudio = parseChartSiteJson(out.body) as Record<string, unknown>;
     } catch {
         throw AppError.upstream('live-audio.json 解析失败');
     }

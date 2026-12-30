@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { forumApi } from '@/api/forum';
+import { puzzleApi, type PuzzleLevel } from '@/api/puzzle';
 import { ApiError } from '@/api/http';
 import { useAuthStore } from '@/stores/auth';
 import { useToastStore } from '@/stores/toast';
@@ -19,6 +20,7 @@ import RequireLogin from '@/components/ui/RequireLogin.vue';
 import NavIcon from '@/components/layout/NavIcon.vue';
 import MediaUploadButtons from '@/components/community/MediaUploadButtons.vue';
 import MarkdownMediaEditor from '@/components/community/MarkdownMediaEditor.vue';
+import PuzzleLevelCard from '@/components/puzzle/PuzzleLevelCard.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -30,6 +32,8 @@ const post = ref<PostDetail | null>(null);
 // 标签页标题带上帖子标题（多开几个标签页时能分清）
 useTitle(() => (post.value ? post.value.title : null));
 const comments = ref<Comment[]>([]);
+/** 帖子若关联了华容道关卡，在正文上方显示可玩卡片 */
+const puzzleLevel = ref<PuzzleLevel | null>(null);
 const loading = ref(true);
 const error = ref<string | null>(null);
 const errorCode = ref<string | null>(null);
@@ -66,14 +70,21 @@ async function load(): Promise<void> {
     error.value = null;
     errorCode.value = null;
     try {
-        const [p, c] = await Promise.all([forumApi.post(postId.value), forumApi.comments(postId.value)]);
+        const [p, c, pz] = await Promise.all([
+            forumApi.post(postId.value),
+            forumApi.comments(postId.value),
+            // 关联关卡查不到/接口失败不影响读帖：普通帖子本来就没有关卡
+            puzzleApi.byPost(postId.value).catch(() => ({ level: null as PuzzleLevel | null })),
+        ]);
         post.value = p.post;
         comments.value = c.items;
+        puzzleLevel.value = pz.level;
         void scrollToHash();
     } catch (e) {
         error.value = e instanceof ApiError ? e.message : '加载失败';
         errorCode.value = errorCodeOf(e);
         post.value = null;
+        puzzleLevel.value = null;
     } finally {
         loading.value = false;
     }
@@ -208,6 +219,8 @@ onMounted(() => void load());
                         </div>
                     </div>
                 </header>
+
+                <PuzzleLevelCard v-if="puzzleLevel" :level="puzzleLevel" />
 
                 <div class="md post-body" v-html="renderMarkdown(post.content)" />
 

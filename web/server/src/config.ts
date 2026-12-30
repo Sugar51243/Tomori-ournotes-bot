@@ -32,6 +32,27 @@ const nodeEnv = envStr('NODE_ENV', 'development');
 const production = nodeEnv === 'production';
 
 /**
+ * 静态资源新址：2026-12-27 moenotes 把旧 `assets.bdon.moe` / `storage.bdon.moe` 统一迁到
+ * storage-next 的 `moenotes-assets/current/`（旧域名仅保留 14 天过渡）。
+ * 图片按 5 个语言别名分目录（zh-cn/zh-tw/ja-jp/en-us/ko-kr），谱面站在 `chart-site/`，
+ * 歌曲与组卡数据在 `music/{语言}/`。
+ */
+const STORAGE_NEXT_BASE = 'https://storage-next.bdon.moe/moenotes-assets/current';
+
+/** 旧素材/歌曲数据地址 → 新存储路径；兼容部署端 .env 里遗留的旧值（其它自定义地址原样返回） */
+function legacyAssetsUrl(raw: string): string {
+    const v = raw.replace(/\/+$/, '');
+    if (v === 'https://assets.bdon.moe') return STORAGE_NEXT_BASE;
+    if (v === 'https://storage.bdon.moe/moenotes/music-data' || v === 'https://storage.bdon.moe/moenotes/music-data/music-data.json') {
+        return `${STORAGE_NEXT_BASE}/music/zh-cn${v.endsWith('music-data.json') ? '/music-data.json' : ''}`;
+    }
+    if (v === 'https://storage.bdon.moe/moenotes/jp/music-data' || v === 'https://storage.bdon.moe/moenotes/jp/music-data/music-data.json') {
+        return `${STORAGE_NEXT_BASE}/music/ja-jp${v.endsWith('music-data.json') ? '/music-data.json' : ''}`;
+    }
+    return v;
+}
+
+/**
  * 平台配置。全部走 WEB_ 前缀, 避免与 bot 的 .env 键名撞车
  * (两个进程可能从同一个 shell 环境继承变量)。
  */
@@ -54,6 +75,8 @@ export const config = {
      * （两个端口同时监听: http 走 `WEB_PORT`，https 走这里; 之后手动改成 80 / 443 即可）。
      */
     httpsPort: envInt('WEB_HTTPS_PORT', 0),
+    /** 自带 https 监听用 HTTP/2（allowHTTP1：老客户端照样走 HTTP/1.1）。关掉切回纯 https.createServer */
+    http2: envBool('WEB_HTTP2', true),
     /** 证书链 PEM 路径(相对 web/server 解析) */
     sslCert: envStr('WEB_SSL_CERT', ''),
     /** 私钥 PEM 路径 */
@@ -89,8 +112,8 @@ export const config = {
     jwtTtlS: envInt('WEB_JWT_TTL_S', 7 * 24 * 3600),
     cookieName: envStr('WEB_COOKIE_NAME', 'tomori_web_token'),
     cookieSecure: envBool('WEB_COOKIE_SECURE', production),
-    /** 用户行的会话微缓存(ms): 封禁/改角色最多延迟这么久生效 */
-    sessionCacheMs: envInt('WEB_SESSION_CACHE_MS', 5000),
+    /** 用户行的会话微缓存(ms): 本进程里的封禁/改角色/改资料会立刻失效缓存；这里只兜外部改库的生效延迟 */
+    sessionCacheMs: envInt('WEB_SESSION_CACHE_MS', 15_000),
 
     // ---- 注册策略 ----
     registerEnabled: envBool('WEB_REGISTER_ENABLED', true),
@@ -134,10 +157,43 @@ export const config = {
     },
 
     /**
-     * 谱面聚合模型（music-data.json，13MB；挑战live「最大出分」用）。
-     * 与 bot 的「歌曲meta」同一份上游 —— 但 web 自己拉、自己落盘，不读 bot 的缓存目录。
+     * StarMoe 开放平台(可选): 用户把存档用 StarMoe Box 上传到 StarMoe 账号并授权给本站后,
+     * 服务端凭应用密钥调用 `/api/open/v1/saves/{saveServer}/{accountID}` 读回原始存档。
+     * 需要在 https://bdon.moe/open-platform 创建应用并填好 Client ID / Secret(Secret 只放服务端);
+     * 两项都留空 = 「StarMoe 云存档」导入入口不出现。
      */
-    musicDataUrl: envStr('WEB_MUSIC_DATA_URL', 'https://storage.bdon.moe/moenotes/music-data/music-data.json'),
+    starmoe: {
+        openClientId: envStr('WEB_STARMOE_OPEN_CLIENT_ID', ''),
+        openClientSecret: envStr('WEB_STARMOE_OPEN_CLIENT_SECRET', ''),
+        openApiBase: envStr('WEB_STARMOE_OPEN_API_BASE', 'https://passport.bdon.moe').replace(/\/+$/, ''),
+        /** 用户授权页(带上 ?invite=<clientID>); 默认主站账号页 */
+        invitePage: envStr('WEB_STARMOE_OPEN_INVITE_PAGE', 'https://bdon.moe/account'),
+        /** 上传存档指引(Android 虚拟机教程) */
+        guideUrl: envStr('WEB_STARMOE_BOX_GUIDE_URL', 'https://bdon.moe/account/box/guide'),
+        timeoutMs: envInt('WEB_STARMOE_OPEN_TIMEOUT_MS', 20000),
+        /** 开放平台对存档的硬限制: gzip ≤ 8MiB, 解压后 JSON ≤ 32MiB */
+        maxGzipBytes: 8 * 1024 * 1024,
+        maxJsonBytes: 32 * 1024 * 1024,
+    },
+
+    /**
+     * 谱面聚合模型（music-data.json，挑战live「最大出分」用）。
+     * 与 bot 的「歌曲meta」同一份上游 —— 但 web 自己拉、自己落盘，不读 bot 的缓存目录。
+     * 2026-12-27 起静态资源统一迁到 storage-next 的 `current/music/{语言}/`（旧 storage.bdon.moe 仅过渡 14 天）。
+     */
+    musicDataUrl: legacyAssetsUrl(envStr('WEB_MUSIC_DATA_URL', `${STORAGE_NEXT_BASE}/music/zh-cn/music-data.json`)),
+
+    /**
+     * 精确组卡模式（ournotes-deck WASM）的歌曲数据站点：按区服分两条线，intl 线给港澳台/韩/国际服用，
+     * jp 线单独发布。站点下的 build.json 指向 replay manifest，manifest 里有 deck-data.json 与发布引擎。
+     * 浏览器不直连（确保走服务端代理、并实时拼主数据 overlay）。
+     */
+    deck: {
+        musicDataSite: legacyAssetsUrl(envStr('WEB_DECK_MUSIC_DATA_SITE', `${STORAGE_NEXT_BASE}/music/zh-cn`)).replace(/\/+$/, ''),
+        musicDataSiteJp: legacyAssetsUrl(envStr('WEB_DECK_MUSIC_DATA_SITE_JP', `${STORAGE_NEXT_BASE}/music/ja-jp`)).replace(/\/+$/, ''),
+        timeoutMs: envInt('WEB_DECK_UPSTREAM_TIMEOUT_MS', 20000),
+        maxDeckDataBytes: envInt('WEB_DECK_DATA_MAX_BYTES', 32 * 1024 * 1024),
+    },
 
     // ---- haneoka.org（只用于「导出 haneoka 卡库 JSON」：JSON 里要写上它当前的数据版本号）----
     haneoka: {
@@ -150,8 +206,8 @@ export const config = {
     // ---- 上游数据源(与 bot 同源, 但 web 自己拉, 不经过 bot) ----
     /** 主数据(歌曲/乐团/文本) */
     metaBase: envStr('WEB_META_BASE', 'https://metadata.bdon.moe').replace(/\/+$/, ''),
-    /** 素材与谱面(封面、谱面清单与资源、音频) */
-    assetBase: envStr('WEB_ASSET_BASE', 'https://assets.bdon.moe').replace(/\/+$/, ''),
+    /** 素材与谱面(封面、谱面清单与资源、音频); 2026-12-27 起迁至 storage-next 的 current/ 目录 */
+    assetBase: legacyAssetsUrl(envStr('WEB_ASSET_BASE', STORAGE_NEXT_BASE)).replace(/\/+$/, ''),
     /** 谱面与清单的磁盘缓存 */
     chartCacheDir: path.resolve(__dirname, '..', envStr('WEB_CHART_CACHE_DIR', './data/chartcache')),
     /** 主数据表的磁盘缓存(整表很大, 必须落盘) */

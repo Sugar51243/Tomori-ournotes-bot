@@ -28,7 +28,7 @@ const SECTIONS = [
             { to: '/game/chart', icon: 'chart', title: '谱面', desc: '浏览全部曲目的谱面，看下落预览与难度定级' },
             { to: '/game/query', icon: 'search', title: '查询', desc: '查歌曲、谱面、卡片、角色、活动、卡池与玩家档案' },
             { to: '/game/cutoff', icon: 'chart', title: '榜线', desc: '活动各档位分数线随时间的变化，可交互查看' },
-            { to: '/game/puzzle', icon: 'game', title: '华容道', desc: '拿曲绘当底图的滑块拼图，随手玩一局' },
+            { to: '/game/puzzle', icon: 'game', title: '华容道', desc: '拿曲绘或自己的图片当底图的滑块拼图，可自选曲目与自定义关卡' },
         ],
     },
     {

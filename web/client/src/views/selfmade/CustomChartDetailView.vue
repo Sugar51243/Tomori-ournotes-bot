@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { customChartApi, downloadChartJson } from '@/api/chart';
+import { customChartApi, downloadChartJson, officialAudioUrl } from '@/api/chart';
 import { ApiError } from '@/api/http';
 import { useMarkdown } from '@/composables/useMarkdown';
 import { useAuthStore } from '@/stores/auth';
 import { useToastStore } from '@/stores/toast';
+import { useMusicPlayerStore, type PlayerTrack } from '@/stores/musicPlayer';
 import { DIFFICULTY_LABELS, type CustomChartDetail } from '@/types/chart';
 import { useTitle } from '@/composables/useTitle';
 import { formatNumber, relativeTime } from '@/utils/format';
@@ -26,6 +27,7 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const toast = useToastStore();
+const player = useMusicPlayerStore();
 
 const id = computed(() => Number(route.params.id));
 const detail = ref<CustomChartDetail | null>(null);
@@ -73,6 +75,39 @@ function download(): void {
     }
     const safe = (detail.value?.songTitle || 'chart').replace(/[\\/:*?"<>|]/g, '_');
     downloadChartJson(chart, `${safe}_${detail.value?.difficulty}_自制`);
+}
+
+/** 试听走底部播放器（仅音频；谱面预览播放时优先暂停曲目音频） */
+const customAudioTrack = computed<PlayerTrack | null>(() => {
+    const d = detail.value;
+    if (!d) return null;
+    const upload = d.audio.kind === 'upload';
+    return {
+        id: `custom:${d.id}`,
+        title: d.title,
+        bandName: d.songArtist || d.songTitle || '自制谱',
+        jacketUrl: d.coverUrl,
+        audioUrl: upload ? `/api/charts/custom/${d.id}/audio.mp3` : officialAudioUrl(d.musicId, d.difficulty),
+        downloadUrl: upload
+            ? `/api/charts/custom/${d.id}/audio.mp3?download=1`
+            : officialAudioUrl(d.musicId, d.difficulty, { download: true }),
+        sourceLabel: upload ? '自制谱 · 自带音源' : '自制谱',
+    };
+});
+
+const isCurrentAudio = computed(
+    () => !!detail.value && player.currentTrack?.id === `custom:${detail.value.id}`
+);
+
+function playAudio(): void {
+    if (!customAudioTrack.value) return;
+    player.playTrack(customAudioTrack.value);
+}
+
+function queueAudio(): void {
+    if (!customAudioTrack.value) return;
+    if (player.enqueue(customAudioTrack.value)) toast.success('已加入播放清单');
+    else toast.info('播放清单里已经有这份谱面了');
 }
 
 async function publish(): Promise<void> {
@@ -176,8 +211,24 @@ async function doConfirm(): Promise<void> {
 
                     <section class="card">
                         <h2 class="card-title">试听</h2>
-                        <audio class="audio" controls preload="metadata" :src="detail.audio.url" />
-                        <p class="xs mute-2">编辑器里对齐音符用的就是这段音频；上传过音源的话放的就是作者上传的那份</p>
+                        <div class="listen-actions">
+                            <BaseButton @click="playAudio">
+                                ▶ {{ isCurrentAudio && player.playing ? '正在播放' : '播放曲目音频' }}
+                            </BaseButton>
+                            <BaseButton @click="queueAudio">＋ 加入播放清单</BaseButton>
+                            <a
+                                v-if="customAudioTrack"
+                                class="dl-audio"
+                                :href="customAudioTrack.downloadUrl"
+                                download
+                                @click="toast.success('已开始下载音频')"
+                            >
+                                <NavIcon name="external" :size="15" /> 下载音频
+                            </a>
+                        </div>
+                        <p class="xs mute-2">
+                            在底部播放器里仅播放音频（可管理播放清单/循环模式）；用下面的游戏播放器试玩时谱面预览优先，会自动暂停曲目音频。
+                        </p>
                     </section>
 
                     <section class="card">
@@ -275,7 +326,22 @@ async function doConfirm(): Promise<void> {
 .to-post { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--text-mute); }
 .to-post:hover { color: var(--accent-2); }
 
-.audio { width: 100%; }
+.listen-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); }
+.dl-audio {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: 36px;
+    padding: 0 var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elev-2);
+    color: var(--text);
+    font-size: var(--text-base);
+    font-weight: 500;
+    text-decoration: none;
+}
+.dl-audio:hover { background: var(--bg-elev-3); color: var(--text); }
 .play-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); }
 
 .facts { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--space-3); }

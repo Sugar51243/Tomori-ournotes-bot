@@ -6,6 +6,8 @@ import { ApiError } from '@/api/http';
 import { errorBlockOf, errorCodeOf } from '@/utils/errorState';
 import { useTitle } from '@/composables/useTitle';
 import { useToastStore } from '@/stores/toast';
+import { useMusicPlayerStore } from '@/stores/musicPlayer';
+import { officialTrackOf } from '@/utils/chartPlayer';
 import { bpmSegments } from '@/components/chart/chartGeometry';
 import { DIFFICULTY_LABELS, type ChartDifficulty, type RawChart, type SongDetail } from '@/types/chart';
 import { SERVER_LABELS, type ServerKey } from '@/types/api';
@@ -23,6 +25,7 @@ import SourceNote from '@/components/ui/SourceNote.vue';
 const route = useRoute();
 const router = useRouter();
 const toast = useToastStore();
+const player = useMusicPlayerStore();
 
 const musicId = computed(() => Number(route.params.musicId));
 const server = ref<ServerKey>((route.query.server as ServerKey) || 'jp');
@@ -77,7 +80,6 @@ async function loadSong(): Promise<void> {
 }
 
 async function loadChart(): Promise<void> {
-    if (!song.value) return;
     const seq = ++chartSeq;
     chartLoading.value = true;
     chartError.value = null;
@@ -107,12 +109,14 @@ function pickDifficulty(key: ChartDifficulty): void {
 watch(difficulty, () => void loadChart());
 watch(server, () => {
     void router.replace({ query: { ...route.query, server: server.value } });
-    void loadSong().then(loadChart);
+    // 曲目信息与谱面各自独立，并行请求（谱面几百 KB，原先要等曲目回来才开始拉）
+    void loadSong();
+    void loadChart();
 });
 
-onMounted(async () => {
-    await loadSong();
-    await loadChart();
+onMounted(() => {
+    void loadSong();
+    void loadChart();
 });
 
 const bpmText = computed(() => {
@@ -132,6 +136,31 @@ function onDownload(): void {
     const name = `${song.value.title}_${difficulty.value}_${musicId.value}`;
     downloadChartJson(chart.value, name);
     toast.success('已下载谱面文件');
+}
+
+// ---------------------------------------------------------------- 曲目音频（仅音频；与谱面预览冲突时预览优先）
+
+const audioTrack = computed(() => (song.value ? officialTrackOf(song.value, difficulty.value) : null));
+const audioDownloadUrl = computed(() => audioTrack.value?.downloadUrl ?? '');
+const isCurrentAudio = computed(
+    () => !!song.value && player.currentTrack?.id === `official:${song.value.musicId}`
+);
+
+function playAudio(): void {
+    if (!audioTrack.value) {
+        toast.warn('这首歌暂时没有可用音源');
+        return;
+    }
+    player.playTrack(audioTrack.value);
+}
+
+function queueAudio(): void {
+    if (!audioTrack.value) {
+        toast.warn('这首歌暂时没有可用音源');
+        return;
+    }
+    if (player.enqueue(audioTrack.value)) toast.success('已加入播放清单');
+    else toast.info('播放清单里已经有这首歌了');
 }
 </script>
 
@@ -180,6 +209,33 @@ function onDownload(): void {
                             {{ SERVER_LABELS[s] }}
                         </button>
                     </div>
+                </div>
+            </section>
+
+            <section v-if="audioTrack" class="card audio-card">
+                <div>
+                    <h2 class="audio-title">曲目音频</h2>
+                    <p class="xs muted audio-hint">
+                        仅播放曲目音频；谱面预览播放时会优先暂停曲目音频。可在底部播放器里管理播放清单、切换循环模式。
+                    </p>
+                </div>
+                <div class="audio-actions">
+                    <BaseButton @click="playAudio">
+                        ▶ {{ isCurrentAudio && player.playing ? '正在播放' : '播放曲目' }}
+                    </BaseButton>
+                    <BaseButton @click="queueAudio">＋ 加入播放清单</BaseButton>
+                    <a
+                        v-if="audioDownloadUrl"
+                        class="dl-audio"
+                        :href="audioDownloadUrl"
+                        download
+                        @click="toast.success('已开始下载曲目音频')"
+                    >
+                        <NavIcon name="external" :size="15" /> 下载曲目音频
+                    </a>
+                    <span v-if="isCurrentAudio" class="xs now-note">
+                        底部播放器：{{ player.playing ? '播放中' : player.previewPlaying ? '被谱面预览暂停' : '已暂停' }}
+                    </span>
                 </div>
             </section>
 
@@ -270,6 +326,35 @@ function onDownload(): void {
 }
 .sp:hover { color: var(--text); }
 .sp.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+.audio-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+}
+.audio-title { font-size: var(--text-md); }
+.audio-hint { margin-top: 2px; line-height: 1.6; }
+.audio-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.dl-audio {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: 36px;
+    padding: 0 var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elev-2);
+    color: var(--text);
+    font-size: var(--text-base);
+    font-weight: 500;
+    text-decoration: none;
+    transition: background var(--transition);
+}
+.dl-audio:hover { background: var(--bg-elev-3); color: var(--text); }
+.now-note { color: var(--accent); }
 
 .diff-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
 .diff {

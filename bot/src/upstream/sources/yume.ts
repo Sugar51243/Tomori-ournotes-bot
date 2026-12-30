@@ -30,6 +30,9 @@ export const YUME_ASSET_KINDS: readonly string[] = [
 /** 合成清单要覆盖的区域键(与 bdon 的 masterdataKey 对齐) */
 export const YUME_REGION_KEYS: readonly string[] = ['hk-tw-mo', 'jp', 'kr', 'en'];
 
+/** 新素材站的语言目录别名(规范化 asset URL 里的语言段) */
+const LANG_SEGMENTS = new Set(['zh-cn', 'zh-tw', 'ja-jp', 'en-us', 'ko-kr']);
+
 /** 表名白名单(URL 末段) */
 const TABLE_RE = /\/master\/([A-Za-z0-9_]+\.json)$/;
 
@@ -96,10 +99,13 @@ export function yumeFetchPlan(canonicalUrl: string, role: SourceRole, profile: D
     }
 
     if (role === 'asset') {
-        // 规范化形状: {base}/{region}/{locale}/{逻辑路径...}
+        // 规范化形状(2026-12-27 迁移后): {base...}/current/{语言别名}/{逻辑路径...}
+        // 语言别名目录只有 5 个固定值(zh-cn/zh-tw/ja-jp/en-us/ko-kr), 按它定位逻辑路径起点,
+        // 不写死基址的路径深度
         const segments = u.pathname.split('/').filter(Boolean);
-        if (segments.length < 4) return undefined;                    // 至少 region/locale/目录/文件
-        const logical = segments.slice(2).join('/');
+        const langAt = segments.findIndex(s => LANG_SEGMENTS.has(s));
+        if (langAt < 0 || segments.length < langAt + 3) return undefined;   // 至少 语言/目录/文件
+        const logical = segments.slice(langAt + 1).join('/');
         if (!YUME_ASSET_KINDS.some(kind => logical.startsWith(kind))) return undefined;
         const collapsed = collapseAssetPath(logical);
         if (!collapsed) return undefined;

@@ -92,7 +92,10 @@ export interface NnNotesChart {
 export interface ChartFileEntry {
     asset: string;
     size: number;
-    parts?: [string, string, number][];
+    /** gz 预压缩时实际存储的字节数(与解压后的 size 相对) */
+    stored?: number;
+    /** multipart 部件: [键名, 资源路径, 解压后字节数, gz 压缩字节数(仅预压缩部件)] */
+    parts?: [string, string, number, number?][];
 }
 
 export interface ChartManifest {

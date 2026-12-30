@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import { config } from '../config';
 import { logger } from '../logger';
 import { AppError, type ErrorCode } from '../http/errors';
@@ -49,7 +50,7 @@ export async function apiCall<T>(module: string, op: string, params: Record<stri
     const url = `${config.dbApi.baseUrl}/v1/${encodeURIComponent(module)}/${encodeURIComponent(op)}`;
     let res: Response;
     try {
-        res = await fetch(url, {
+        res = await keepAliveFetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -87,7 +88,7 @@ export async function apiCall<T>(module: string, op: string, params: Record<stri
 /** 供 /api/health 用: 探一次数据库 API 的自检端点(不抛错) */
 export async function dbApiStatus(): Promise<{ ok: boolean; url: string; mysql?: unknown; mongo?: unknown; error?: string }> {
     try {
-        const res = await fetch(`${config.dbApi.baseUrl}/api/health`, { signal: AbortSignal.timeout(config.dbApi.timeoutMs) });
+        const res = await keepAliveFetch(`${config.dbApi.baseUrl}/api/health`, { signal: AbortSignal.timeout(config.dbApi.timeoutMs) });
         const body = (await res.json()) as { ok?: boolean; services?: { mysql?: unknown; mongo?: unknown } };
         return { ok: !!body.ok, url: config.dbApi.baseUrl, mysql: body.services?.mysql, mongo: body.services?.mongo };
     } catch (e) {

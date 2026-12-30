@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NavIcon from '@/components/layout/NavIcon.vue';
 import type { ChartEditor } from './useChartEditor';
 
 /** 校验结果：错误会挡住发布，警告只提示。点一条就跳到相关音符上 */
@@ -25,7 +26,7 @@ function focus(ids?: number[]): void {
             </li>
         </ul>
         <button v-if="ed.issues.value.some(i => i.message.includes('时间与小节位置'))" class="fix" @click="ed.recomputeTiming()">
-            一键按小节位置重算时间
+            <NavIcon name="refresh" :size="12" /> 一键按小节位置重算时间
         </button>
     </div>
 </template>
@@ -41,6 +42,9 @@ li.warn .issue { color: var(--text-dim); }
 .msg { font-size: var(--text-xs); }
 .fix {
     align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     background: var(--bg-elev-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);

@@ -1275,6 +1275,26 @@ export function useChartEditor(opts: {
         });
     }
 
+    /**
+     * 用一整份新谱面替换当前编辑内容（导入 haneoka 工程 / SS / 本站 JSON 用）。
+     * 走 mutate 会先快照，因此可以 Ctrl+Z 撤销；清掉旧字段免得残留旧谱面的 fever/未知键。
+     */
+    function replaceChart(next: RawChart): void {
+        mutate('导入谱面', c => {
+            const rec = c as unknown as Record<string, unknown>;
+            for (const k of Object.keys(rec)) {
+                if (!(k in (next as unknown as Record<string, unknown>))) delete rec[k];
+            }
+            Object.assign(c, next);
+        });
+        selection.value = new Set();
+        selectedLineId.value = null;
+        selectedBpmBar.value = null;
+        selectedSegment.value = null;
+        playheadMs.value = 0;
+        lastAction.value = '已导入谱面文件（Ctrl+Z 可撤销）';
+    }
+
     // ---- 保存 ----
     let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
     let inFlight: Promise<void> | null = null;
@@ -1414,6 +1434,7 @@ export function useChartEditor(opts: {
         changeOp,
         recomputeTiming,
         patchChartFields,
+        replaceChart,
         save,
         setUpdatedAt,
         dispose,

@@ -1,3 +1,4 @@
+import { keepAliveFetch } from '../http/keepAliveFetch';
 import { config } from '../config';
 import { logger, describeError } from '../logger';
 import { AppError } from '../http/errors';
@@ -55,7 +56,7 @@ export async function callBot(key: BotEndpointKey, body: Record<string, unknown>
     let lastError: unknown;
     for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
-            const res = await fetch(url, {
+            const res = await keepAliveFetch(url, {
                 method: ep.method,
                 headers: ep.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
                 body: ep.method === 'POST' ? JSON.stringify(body) : undefined,
@@ -118,7 +119,7 @@ export async function callBot(key: BotEndpointKey, body: Record<string, unknown>
 /** /health 探测; 不抛错, 供 /api/health 汇总 */
 export async function botHealth(): Promise<{ ok: boolean; detail?: unknown; error?: string }> {
     try {
-        const res = await fetch(`${config.bot.baseUrl}/health`, { signal: AbortSignal.timeout(3000) });
+        const res = await keepAliveFetch(`${config.bot.baseUrl}/health`, { signal: AbortSignal.timeout(3000) });
         if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
         return { ok: true, detail: await res.json() };
     } catch (e) {

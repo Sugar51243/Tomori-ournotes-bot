@@ -1,4 +1,5 @@
 import https from 'node:https';
+import { createHttp2Bridge } from './http/http2Bridge';
 import { config, assertConfig } from './config';
 import { logger, describeError } from './logger';
 import { createApp } from './app';
@@ -11,6 +12,7 @@ import { startForumMediaCleanup } from './services/forumMedia';
 import { startSonolusAssetCleanup } from './sonolus/srl';
 import { startHttpsProbe } from './http/httpsRedirect';
 import { initSensitiveWords } from './services/sensitiveWords';
+import { startUsageAnalytics, flushUsage } from './services/usageAnalytics';
 
 /**
  * 进程兜底：未捕获异常 / 未处理的 Promise 拒绝**不该把整个站点带走**。
@@ -47,16 +49,42 @@ const server = app.listen(config.port, config.location, () => {
             );
         }
     });
+    // 长连接留得比默认 5 秒久：浏览器的后续 API 请求与 web→database API 都可以复用连接
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
 
     // 自带 https 监听（可选）：和 http 端口同时开着, 证书读不到/绑不上就只少一个监听, http 照常。
     // 起了它，「https 可用」就是确定的事实（不必等探测）, http 请求会被 307 引过来。
     const tls = loadTlsConfig();
-    let httpsServer: https.Server | undefined;
+    let httpsServer: { close(): void } | undefined;
     if (tls) {
         try {
-            httpsServer = https.createServer({ key: tls.key, cert: tls.cert }, app);
-            httpsServer.on('error', e => noteTlsError(e));
-            httpsServer.listen(tls.port, config.location, () => noteTlsListening(tls.port));
+            if (config.http2) {
+                // HTTP/2（ALPN 协商，allowHTTP1 兼容老客户端）：多路复用 + 头部压缩，
+                // 页面一次要拉的 JS/CSS/API 不再被 HTTP/1.1 的每域名 6 连接限制排队。
+                // Express 4 不能直接挂 http2 对象，走 http2Bridge 的本机回环转一手（见该文件注释）。
+                try {
+                    const bridge = await createHttp2Bridge(app, tls);
+                    bridge.server.on('error', e => noteTlsError(e));
+                    bridge.server.listen(tls.port, config.location, () => noteTlsListening(tls.port));
+                    httpsServer = bridge;
+                } catch (e) {
+                    logger('tls', `HTTP/2 监听初始化失败，退回 HTTP/1.1: ${describeError(e)}`, 'warn');
+                    const h1 = https.createServer({ key: tls.key, cert: tls.cert }, app);
+                    h1.keepAliveTimeout = 65_000;
+                    h1.headersTimeout = 66_000;
+                    h1.on('error', err => noteTlsError(err));
+                    h1.listen(tls.port, config.location, () => noteTlsListening(tls.port));
+                    httpsServer = h1;
+                }
+            } else {
+                const h1 = https.createServer({ key: tls.key, cert: tls.cert }, app);
+                h1.keepAliveTimeout = 65_000;
+                h1.headersTimeout = 66_000;
+                h1.on('error', e => noteTlsError(e));
+                h1.listen(tls.port, config.location, () => noteTlsListening(tls.port));
+                httpsServer = h1;
+            }
         } catch (e) {
             noteTlsError(e);
         }
@@ -73,12 +101,17 @@ const server = app.listen(config.port, config.location, () => {
     startForumMediaCleanup();
     startSonolusAssetCleanup();
     initSensitiveWords();
+    startUsageAnalytics();
 
     const shutdown = (signal: string): void => {
         logger('app', `收到 ${signal}，正在关闭…`);
         httpsServer?.close();
+        // 退出前尽量把内存里还没落库的使用统计刷出去: 若已有一轮在写, 等它写完再补刷一次
+        // 期间新攒下的计数(数据库不可用时不等, 由下面的兜底超时收尾)
+        const drainUsage = (): Promise<void> => flushUsage().then(() => flushUsage());
+        void drainUsage();
         server.close(() => {
-            process.exit(0);
+            void drainUsage().finally(() => process.exit(0));
         });
         // 兜底: 10 秒还没关干净就强退, 免得卡住重启流程
         setTimeout(() => process.exit(0), 10_000).unref();
