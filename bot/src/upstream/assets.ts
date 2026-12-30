@@ -5,28 +5,40 @@ import { cachedFetch } from './cachedFetch';
 
 /**
  * 资源 URL 构造与图片加载。
- * URL 形状: {assetBase}/{assetRegion}/{locale}/{路径}/{文件名}/{文件名}.webp
+ * URL 形状: {assetBase}/{语言别名}/{路径}/{文件名}/{文件名}.webp
+ * 素材站自 2026-12-27 起统一迁移到 storage-next(`.../moenotes-assets/current`),
+ * 目录由旧的 `{region}/{locale}` 改为 5 个语言别名(zh-cn/zh-tw/ja-jp/en-us/ko-kr), 不再带区域段。
  *
- * 各区域 CDN 上的语言目录并不齐全 —— jp 只有 ja,拼 zh-Hans 会 404,
+ * 各语言目录的可用性沿用旧站限制 —— jp 只有 ja, 拼 zh-Hans 会 404,
  * 所以取图语言一律经 assetLocaleFor 收敛到该区域真实存在的目录。
- * chart-site 是全站共享资源,不带区域段。
+ * chart-site 是全站共享资源,不带语言段。
  */
 
 function profile(server: Server) {
     return serverProfile(server);
 }
 
-/** 把请求语言收敛到该区域 CDN 上真实存在的目录 */
+/** 内部 locale 名(zh-Hans / ja / ...) → 新素材站的语言目录别名 */
+const LANG_ALIAS: Readonly<Record<string, string>> = {
+    'zh-Hans': 'zh-cn',
+    'zh-Hant': 'zh-tw',
+    ja: 'ja-jp',
+    en: 'en-us',
+    ko: 'ko-kr'
+};
+
+/** 把请求语言收敛到该区域素材目录上真实存在的语言, 再换算成新素材站的目录别名 */
 export function assetLocaleFor(server: Server, locale?: string): string {
     const p = profile(server);
-    if (locale && p.assetLocales.includes(locale)) return locale;
-    if (p.assetLocales.includes(p.defaultLocale)) return p.defaultLocale;
-    return p.assetLocales[0] ?? p.defaultLocale;
+    if (locale && p.assetLocales.includes(locale)) return LANG_ALIAS[locale] ?? locale;
+    if (p.assetLocales.includes(p.defaultLocale)) return LANG_ALIAS[p.defaultLocale] ?? p.defaultLocale;
+    const first = p.assetLocales[0] ?? p.defaultLocale;
+    return LANG_ALIAS[first] ?? first;
 }
 
 /** 通用资源 URL: path 形如 "Image/Jacket/jkt_001_100020/jkt_001_100020.webp" */
 export function assetUrl(server: Server, path: string, locale?: string): string {
-    return `${config.assetBase}/${profile(server).assetRegion}/${assetLocaleFor(server, locale)}/${path}`;
+    return `${config.assetBase}/${assetLocaleFor(server, locale)}/${path}`;
 }
 
 /**
@@ -102,7 +114,7 @@ export function gachaBannerUrl(server: Server, bannerAssetName: string, locale?:
 
 /**
  * 活动图标: asset 形如 "01/Logo/event_logo_01_0001"
- * 规则实测: {assetBase}/{region}/{locale}/Image/Event/{asset}/{末段}.webp
+ * 规则实测: {assetBase}/{语言别名}/Image/Event/{asset}/{末段}.webp
  */
 export function eventLogoUrl(server: Server, logoAsset: string, locale?: string): string {
     const name = logoAsset.split('/').at(-1) ?? logoAsset;

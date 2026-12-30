@@ -198,7 +198,7 @@ async function fetchBitmap(target: string): Promise<Drawable | null> {
  * **别用 `<img crossOrigin>`，要走 `fetch` + `createImageBitmap`**，原因是浏览器的一套缓存行为：
  *
  * 1. 页面上的卡图是用**普通 `<img>`**（不带 crossorigin）加载的 —— 那种请求**不带 Origin**，
- *    上游（assets.bdon.moe）也就不回 `access-control-allow-origin`，于是浏览器把它按
+ *    上游（旧素材站；新 storage-next 已带 CORS）也就不回 `access-control-allow-origin`，于是浏览器把它按
  *    **非 CORS** 存进 HTTP 缓存；而它带着 `Cache-Control: max-age=31536000`，**一存就是一年**。
  * 2. 之后任何**带 CORS 模式**的要图方式（`<img crossOrigin>` 或 fetch cors）**命中那条缓存项**
  *    时都会判定为不合规 → 报 "No 'Access-Control-Allow-Origin' header is present" →

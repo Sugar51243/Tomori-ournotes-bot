@@ -33,12 +33,12 @@ web/
 | 内容 | 来源 | 说明 |
 | --- | --- | --- |
 | 查询（歌曲/谱面/卡片/角色/活动/卡池/账号/贴纸） | **HTTP 代理到 bot** | 浏览器不直连 bot：它没有 CORS，且默认只听 127.0.0.1。动态数据的**来源优先级由 bot 的回退链决定**——查玩家默认优先 haneoka.org（bot 的 `PLAYER_SOURCE`），活动/曲榜同理走 bot 的 `DATA_SOURCE → BACKUP_SOURCE` 链 |
-| 主数据 / 谱面文件与素材 | 上游 `metadata.bdon.moe` / `assets.bdon.moe` | 服务端与浏览器直取（见 `WEB_META_BASE` / `WEB_ASSET_BASE` / `VITE_ASSET_BASE`） |
+| 主数据 / 谱面文件与素材 | 上游 `metadata.bdon.moe` / `storage-next.bdon.moe`（`moenotes-assets/current/`） | 服务端与浏览器直取（见 `WEB_META_BASE` / `WEB_ASSET_BASE` / `VITE_ASSET_BASE`） |
 | 游戏公告 | 上游 `api.bdon.moe` 的公开 JSON | 直取结构化数据渲染 HTML，比展示图片更好用 |
 | 榜线 | **数据库 API 读 bot 的 MySQL 表** | 拿原始数值画交互图，而不是显示渲染好的图片；采样点的 `origin` 字段给出实际供数源，页面页脚如实展示 |
 | 组卡器效率 / 活动数据 | **HTTP 代理到 bot**（`/chartEfficiency` / `/eventDeckContext`） | 效率模型走 bot 的回退链；降级数据（缺技能权重）时 bot 拒绝提供，组卡器不可用 |
-| 组卡器「挑战·最大出分」的逐键计分套件 | 上游 `metadata.bdon.moe` 主数据表 + `assets.bdon.moe` 谱面（服务端裁成小 JSON 下发，`/live-score-kit`，手动 gzip） | 计分常数（MasterLiveSettings/NoteParameter/JudgementParameter/ComboScoreBonus）、技能与条件目录、官方谱面逐键数据（挑战曲 × **EZ/NM/HD/EX 四难度**，逐张求最优队）；与 bot 的 `/chartEfficiency` 无关，某张谱面拿不到就那（曲 × 难度）不出行 |
-| 精确组卡模式（ournotes-deck WASM） | 引擎：StarMoe-org/ournotes-deck 构建的 WASM 随前端产物自带（`client/src/deck/ournotes/`）；数据：上游 `storage.bdon.moe` music-data 的 replay manifest / deck-data（服务端代理 `/deck-runtime` `/deck-file`）+ `metadata.bdon.moe` 实时主数据 overlay（`/deck-master`）+ `assets.bdon.moe` chart-site 谱面补齐新曲（`/deck-charts`） | 在浏览器专用 Worker 里跑精确 Top-K 搜索与整场演出模拟：综合力 / 跳过 / 自由 / Mission / Battle / Arena / 挑战 / 试炼演出，全部指标（分数、目标分、封顶分、分数与生命、活动点数、挑战点数、活动道具、组合指标）、期望/最大聚合、激奏名次与 JUST 窗口、跨曲搜索与团队养成评估。账号记录在浏览器里换算成 `ournotes.account/1`（等级→经验阈值）；数据只在页面会话内使用（服务端 no-store） |
+| 组卡器「挑战·最大出分」的逐键计分套件 | 上游 `metadata.bdon.moe` 主数据表 + `storage-next.bdon.moe` 的 chart-site 谱面（服务端裁成小 JSON 下发，`/live-score-kit`，手动 gzip） | 计分常数（MasterLiveSettings/NoteParameter/JudgementParameter/ComboScoreBonus）、技能与条件目录、官方谱面逐键数据（挑战曲 × **EZ/NM/HD/EX 四难度**，逐张求最优队）；与 bot 的 `/chartEfficiency` 无关，某张谱面拿不到就那（曲 × 难度）不出行 |
+| 精确组卡模式（ournotes-deck WASM） | 引擎：StarMoe-org/ournotes-deck 构建的 WASM 随前端产物自带（`client/src/deck/ournotes/`）；数据：上游 `storage-next.bdon.moe` 的 `current/music/{语言}/`（music-data 的 replay manifest / deck-data，服务端代理 `/deck-runtime` `/deck-file`）+ `metadata.bdon.moe` 实时主数据 overlay（`/deck-master`）+ `storage-next.bdon.moe` 的 chart-site 谱面补齐新曲（`/deck-charts`） | 在浏览器专用 Worker 里跑精确 Top-K 搜索与整场演出模拟：综合力 / 跳过 / 自由 / Mission / Battle / Arena / 挑战 / 试炼演出，全部指标（分数、目标分、封顶分、分数与生命、活动点数、挑战点数、活动道具、组合指标）、期望/最大聚合、激奏名次与 JUST 窗口、跨曲搜索与团队养成评估。账号记录在浏览器里换算成 `ournotes.account/1`（等级→经验阈值）；数据只在页面会话内使用（服务端 no-store） |
 | 反向：bot 查账号包 / 绑定码 | **`/api/bot/*`**（共享令牌 `WEB_BOT_TOKEN` ↔ bot 的 `WEB_PLATFORM_TOKEN`） | QQ 机器人按玩家 ID 查账号包、兑换绑定码；可见性规则与公开页完全一致（隐藏分类对 bot 也 404，含绑定本人）。绑定码在「我的账号」的每条记录上生成（需先填该账号的**玩家 ID**），一次性、15 分钟有效 |
 | 交友 / 车站 | **数据库 API（MongoDB）** | 与 bot 同库同集合，两边数据互通（网页名片带账号头像，机器人的交友列表图也用同一张）；本站不持有 Mongo 凭据 |
 | 论坛 / 网页公告 / 账号 / 聊天记录 | **数据库 API（自己的 MySQL 库）** | 库名默认 `tomori_web`，由数据库 API 建表维护 |
@@ -79,7 +79,7 @@ cp .env.example .env
 Secret 填进 `WEB_STARMOE_OPEN_CLIENT_ID` / `WEB_STARMOE_OPEN_CLIENT_SECRET` 并重启，导入页就会出现
 「StarMoe 云存档」模式（用户需先在 StarMoe 账号页授权自己的存档）。两项都留空则完全不显示该入口。
 
-前端还有一个可选项（`cd client && cp .env.example .env`）：**`VITE_ASSET_BASE`** —— 上游素材站基址，默认 `https://assets.bdon.moe`。谱面包（一张谱约 40 MB 的共享素材）、音效、音符皮肤都由浏览器**直连**这台站点，不再经本站服务器中转，所以它要与服务端的 `WEB_ASSET_BASE` 指向同一处。注意它是**构建期**注入的常量：改完必须重新 `npm run build`（服务端改 `WEB_ASSET_BASE` 则要重启进程，清单有 30 分钟内存缓存）。
+前端还有一个可选项（`cd client && cp .env.example .env`）：**`VITE_ASSET_BASE`** —— 上游素材站基址，默认 `https://storage-next.bdon.moe/moenotes-assets/current`（2026-12-27 由旧 `assets.bdon.moe` 迁来）。谱面包（一张谱约 40 MB 的共享素材）、音效、音符皮肤都由浏览器**直连**这台站点，不再经本站服务器中转，所以它要与服务端的 `WEB_ASSET_BASE` 指向同一处。注意它是**构建期**注入的常量：改完必须重新 `npm run build`（服务端改 `WEB_ASSET_BASE` 则要重启进程，清单有 30 分钟内存缓存）。
 
 ### 4. 运行
 

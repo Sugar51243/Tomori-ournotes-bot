@@ -6,7 +6,8 @@ import { config } from '../../config';
  * Our Notes 有四个区域,内部统一用短码 tw/jp/kr/en。注意三套上游命名并不一致:
  * - `metadata.bdon.moe/current_version.json` 用 `hk-tw-mo` 作**清单键**(港澳台服)
  * - master 表的 URL 路径段却是 `tw`(`/tw/master/...`),`hk-tw-mo` 作路径会 404
- * - 素材用 `assets.bdon.moe/{assetRegion}/{locale}/...`
+ * - 素材用 `storage-next.bdon.moe/moenotes-assets/current/{语言别名}/...`
+ *   (2026-12-27 迁移前是 `assets.bdon.moe/{region}/{locale}/...`, 现在只按语言分目录)
  * `hk-tw-mo` 作为**别名**继续被接受(老 tsugu 客户端与已登记的交友记录都这么传)。
  */
 export type Server = 'tw' | 'jp' | 'kr' | 'en';
@@ -32,8 +33,6 @@ export interface ServerProfile {
     masterdataKey: string;
     /** master 表 URL 的路径段 */
     masterPath: string;
-    /** 素材 CDN 的区域段 */
-    assetRegion: string;
     /** 该区域素材 CDN 上真实存在的语言目录(jp 只有 ja) */
     assetLocales: string[];
     /** 取文本/取图的默认语言 */
@@ -55,7 +54,6 @@ const PROFILES: Record<Server, ServerProfile> = {
         displayName: '港澳台服',
         masterdataKey: 'hk-tw-mo',
         masterPath: 'tw',
-        assetRegion: 'tw',
         assetLocales: ALL_LOCALES,
         // 港澳台服**优先出简体中文**(用户指定), 繁体退居其后
         defaultLocale: 'zh-Hans',
@@ -69,8 +67,7 @@ const PROFILES: Record<Server, ServerProfile> = {
         displayName: '日服',
         masterdataKey: 'jp',
         masterPath: 'jp',
-        assetRegion: 'jp',
-        // jp 素材只有日文目录: assets.bdon.moe/jp/zh-Hans/... 实测一律 404
+        // jp 素材只有日文目录: 素材站/jp/zh-Hans/... 实测一律 404
         assetLocales: ['ja'],
         defaultLocale: 'ja',
         // jp 的 MasterText 中文列基本为空(9924 行里仅 60 行有值), 回退链必须落到 ja
@@ -84,7 +81,6 @@ const PROFILES: Record<Server, ServerProfile> = {
         displayName: '韩服',
         masterdataKey: 'kr',
         masterPath: 'kr',
-        assetRegion: 'kr',
         assetLocales: ALL_LOCALES,
         defaultLocale: 'ko',
         localeFallbacks: ['ja', 'en'],
@@ -97,7 +93,6 @@ const PROFILES: Record<Server, ServerProfile> = {
         displayName: '国际服',
         masterdataKey: 'en',
         masterPath: 'en',
-        assetRegion: 'en',
         assetLocales: ALL_LOCALES,
         defaultLocale: 'en',
         localeFallbacks: ['ja'],
@@ -107,7 +102,7 @@ const PROFILES: Record<Server, ServerProfile> = {
     }
 };
 
-/** 该服的档案(master 键/资源区域/语言/时区/国旗), 各处区域相关行为的唯一口径 */
+/** 该服的档案(master 键/素材语言/时区/国旗), 各处区域相关行为的唯一口径 */
 export function serverProfile(server: Server): ServerProfile {
     return PROFILES[server];
 }

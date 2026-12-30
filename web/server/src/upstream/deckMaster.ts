@@ -8,7 +8,7 @@ import { buildCompressedPayload, type CompressedPayload } from '../http/precompr
 /**
  * 给 ournotes-deck 引擎的**实时主数据 overlay**。
  *
- * 上游 storage.bdon.moe 发布的 deck-data.json 是某个时间点的 nnnotes.deck-data/1 快照；本服务改为在
+ * 上游 storage-next.bdon.moe 发布的 deck-data.json 是某个时间点的 nnnotes.deck-data/1 快照；本服务改为在
  * Worker 里把当前 bdon 主数据（与 /master-bundle 同一批、按服版本）投影成 deck-data 的列式表，覆盖到
  * 快照的 master 上。这样新卡、新技能、新活动 / 试炼 / Arena 规则与表结构变化都能立即生效，不需要
  * 等上游重新导出 deck-data。

@@ -181,6 +181,10 @@ export function parseNnNotes(raw: NnNotesChart, header: {
     if (raw.format !== 'nnnotes.live-score/1') {
         throw new UnsupportedFormatError(`unsupported chart format: ${raw.format}`);
     }
+    if (!Array.isArray(raw.notes)) {
+        // 部件缺失(如某个 part 解析失败被跳过)时给明确错误, 别在下面 raw.notes.filter 上炸 TypeError
+        throw new UnsupportedFormatError('chart notes missing (bundle parts incomplete)');
+    }
 
     const judgementNotes = raw.notes.filter(n => n.judgement);
     const comboNotes = raw.notes.filter(n => n.opName === 'Combo');

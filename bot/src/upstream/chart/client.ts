@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { config } from '../../config';
 import { ttl } from '../../config/ttl';
 import { cachedJSON, cachedFetch } from '../cachedFetch';
@@ -28,6 +29,11 @@ export async function getChartManifest(musicId: number, difficulty: DifficultyNa
     });
 }
 
+/** gzip 魔数(1f 8b): 上游预压缩的资源按内容识别, 不依赖扩展名 */
+function isGzip(buf: Buffer): boolean {
+    return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+}
+
 /** 按 sha256 下载任意 chart-site 资源(内容寻址, 长 TTL) */
 export async function getChartAsset(sha: string, ext: string): Promise<Buffer> {
     const res = await cachedFetch(chartAssetUrl(sha, ext), {
@@ -36,7 +42,11 @@ export async function getChartAsset(sha: string, ext: string): Promise<Buffer> {
         allowStale: true
     });
     if (!res) throw new ChartFetchError(`failed to fetch asset ${sha}.${ext}`);
-    return res.data;
+    // 2026-12 起上游把大部件存成 assets/<sha>.json.gz(按 application/x-gzip 原样下发,
+    // 没有 Content-Encoding, fetch 不会自动解压)。磁盘缓存里留压缩后的原始字节,
+    // 在出口统一解压 —— getChartJSON / getChartFile / getChartPart / noteSkin 的调用方
+    // 拿到的都是解压后的内容，不用各自处理。
+    return isGzip(res.data) ? zlib.gunzipSync(res.data) : res.data;
 }
 
 /** 清单内逻辑路径 -> 资源下载(仅单文件条目; multipart 条目请用 getChartPart) */
@@ -75,8 +85,9 @@ function splitAsset(asset: string): { sha: string; ext: string } {
  * 读取 bundle 中逻辑路径的 JSON 文件。
  * 兼容两种打包方式:
  * - 单文件条目: { asset: "assets/<sha>.json" }
- * - multipart 条目: { parts: [[键名, "assets/<sha>.json", size], ...] } —— 每个部件是一个
- *   顶层键的 JSON 值(如 format/mirror/notes/lines/bpmChanges/...), 按键名组装回对象。
+ * - multipart 条目: { parts: [[键名, "assets/<sha>.json(.gz)", 解压后大小, gz 压缩大小?], ...] } ——
+ *   每个部件是一个顶层键的 JSON 值(如 format/mirror/notes/lines/bpmChanges/...), 按键名组装回对象。
+ *   gz 预压缩的部件(如 score/*.notes.json 的 notes/counts/lines)由 getChartAsset 透明解压。
  *   (已对 score/*.notes.json 与 livenotes/notes.json 两种实例验证)
  */
 export async function getChartJSON<T = unknown>(manifest: ChartManifest, logicalPath: string): Promise<T> {
@@ -121,15 +132,23 @@ export async function getChartNotes(musicId: number, difficultyId: number): Prom
     try {
         return await getChartJSON<NnNotesChart>(manifest, path);
     } catch (e) {
-        logger('chart', `manifest route failed for ${path}, trying direct fallback`);
-        const { cachedFetch } = await import('../cachedFetch');
-        const res = await cachedFetch(`${config.assetBase}/chart-site/${path}`, {
-            key: `charts/files/${musicId}/${path}`,
-            ttlS: ttl.chartAssetTtlS,
-            allowStale: true
-        });
-        if (!res) throw e;
-        return JSON.parse(res.data.toString('utf8')) as NnNotesChart;
+        logger('chart', `manifest route failed for ${path}: ${e instanceof Error ? e.message : e}, trying direct fallback`);
+        try {
+            const { cachedFetch } = await import('../cachedFetch');
+            const res = await cachedFetch(`${config.assetBase}/chart-site/${path}`, {
+                key: `charts/files/${musicId}/${path}`,
+                ttlS: ttl.chartAssetTtlS,
+                allowStale: true
+            });
+            if (res) {
+                const buf = isGzip(res.data) ? zlib.gunzipSync(res.data) : res.data;
+                return JSON.parse(buf.toString('utf8')) as NnNotesChart;
+            }
+        } catch (fallbackErr) {
+            logger('chart', `direct fallback failed for ${path}: ${fallbackErr instanceof Error ? fallbackErr.message : fallbackErr}`);
+        }
+        // 保留清单路线的原始错误(回退 404 只是表象, 别让它盖掉真正原因)
+        throw e;
     }
 }
 

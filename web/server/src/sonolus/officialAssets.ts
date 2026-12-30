@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config';
 import { logger, describeError } from '../logger';
-import { fetchChartSiteFile, getChartManifest, type ChartDifficulty } from '../upstream/chartSource';
+import { fetchChartSiteFile, getChartManifest, parseChartSiteJson, type ChartDifficulty } from '../upstream/chartSource';
 import { defaultItemDir } from './defaults';
 import { putAsset, putJson } from './srl';
 import { localize } from './text';
@@ -587,7 +587,7 @@ async function buildSkinAssets(): Promise<{ itemBase: Omit<SkinItem, 'title'> } 
         const entry = manifest.files?.['livenotes/notes.json'] as { parts?: Array<[string, string, number?]> } | undefined;
         const part = entry?.parts?.find(([name]) => name === 'noteSkin');
         if (!part) continue;
-        const skin = JSON.parse((await fetchChartSiteFile(part[1], { force: forceFetch })).body.toString('utf8')) as Record<string, unknown>;
+        const skin = parseChartSiteJson((await fetchChartSiteFile(part[1], { force: forceFetch })).body) as Record<string, unknown>;
         const found = new Map<string, GameSpriteRect>();
         collectGameSprites(skin, found);
         const texture = findFirstTexture(skin);

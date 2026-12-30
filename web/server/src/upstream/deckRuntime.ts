@@ -9,11 +9,12 @@ import { deckLineOf, type DeckLine } from './deckLine';
 /**
  * 精确组卡运行时（ournotes-deck）的取数。
  *
- * 上游 storage.bdon.moe 按区服数据线发布：
+ * 上游 storage-next.bdon.moe（`moenotes-assets/current/music/{语言}/`，2026-12-27 迁移前是
+ * storage.bdon.moe/moenotes/music-data）按区服数据线发布：
  *   {site}/build.json → replay（nnnotes.replay-manifest/1 的地址 + SHA-256）
  *   → manifest.json 里的 deckData（nnnotes.deck-data/1，含主数据与全部谱面）与 recommendEngine
  *
- * 浏览器直连不了 storage.bdon.moe（没有 CORS 响应头），所以：
+ * 浏览器不直连（旧 storage 无 CORS；现在虽带 CORS，仍由服务端代理以限定路径白名单），所以：
  *  - 解析 build.json / manifest 在服务端做（结果只活在客户端会话里，接口一律 no-store）；
  *  - deck-data 由本服务代理（路径白名单限定在对应数据站点的目录内）；
  *  - 引擎 WASM 由本站随前端产物自带（从 StarMoe-org/ournotes-deck 源码构建，MIT OR Apache-2.0），
@@ -257,6 +258,9 @@ async function resolveDeckRuntimeUncached(server: Server): Promise<DeckRuntimeDe
     let masterVersion: string | null = null;
     if (record(buildJson.inputs) && typeof buildJson.inputs.masterVersion === 'string') {
         masterVersion = buildJson.inputs.masterVersion;
+    } else if (record(buildJson.provenance) && typeof buildJson.provenance.masterVersion === 'string') {
+        // 新版 build.json（storage-next 的 current/music/*）把 masterVersion 挪进了 provenance
+        masterVersion = buildJson.provenance.masterVersion;
     }
 
     return {
@@ -286,7 +290,7 @@ export interface DeckFileResult {
 /**
  * deck 文件（目前只有 4MB 的 deck-data.json）的进程内缓存。
  *
- * 每次页面打开 Worker 都要拉这份文件；不缓存的话每次都要先去 storage.bdon.moe 下一遍
+ * 每次页面打开 Worker 都要拉这份文件；不缓存的话每次都要先去上游存储下一遍
  * 再算哈希，首字节要等好几秒（还会让慢链路上的初始化更容易超时）。
  * 文件路径本身包含发布哈希（replay/<sha>/…），内容不会变；再加 10 分钟 TTL 与内存上限兜底，
  * 客户端侧仍然按 no-store / 会话内 TTL 处理，不在这里落盘。

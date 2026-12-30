@@ -72,12 +72,13 @@ interface IndexFile {
     s: Array<[number, string]>;
 }
 
-function localeOf(server: Server): string {
-    return server === 'tw' ? 'zh-Hans' : server === 'jp' ? 'ja' : server === 'kr' ? 'ko' : 'en';
+/** 新素材站的语言目录别名（2026-12-27 起只按语言分目录，不再带区域段） */
+function assetLangOf(server: Server): string {
+    return server === 'tw' ? 'zh-cn' : server === 'jp' ? 'ja-jp' : server === 'kr' ? 'ko-kr' : 'en-us';
 }
 
 function assetUrl(server: Server, rel: string): string {
-    return `${config.assetBase}/${server}/${localeOf(server)}/${rel}`;
+    return `${config.assetBase}/${assetLangOf(server)}/${rel}`;
 }
 
 function versionToken(v: string): string {

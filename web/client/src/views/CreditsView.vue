@@ -45,7 +45,7 @@ const GROUPS: CreditGroup[] = [
             },
             {
                 label: '歌曲效率数据 music-data.json',
-                url: 'https://storage.bdon.moe/moenotes/music-data/music-data.json',
+                url: 'https://storage-next.bdon.moe/moenotes-assets/current/music/zh-cn/music-data.json',
                 note: '每张谱面的时长、物量、各评级分数线与得分模型系数 —— 组卡器的效率曲与收益估算全靠它',
             },
             {
@@ -116,8 +116,8 @@ const GROUPS: CreditGroup[] = [
                 note: '引擎的 NOTICE 原文（随本站前端产物一同发布）',
             },
             {
-                label: '歌曲数据发布（storage.bdon.moe/moenotes/music-data）',
-                url: 'https://storage.bdon.moe/moenotes/music-data/build.json',
+                label: '歌曲数据发布（storage-next.bdon.moe/moenotes-assets）',
+                url: 'https://storage-next.bdon.moe/moenotes-assets/current/music/zh-cn/build.json',
                 note:
                     '精确组卡所需的 nnnotes.deck-data/1 主数据与谱面快照及其 replay manifest；' +
                     '本站服务端实时把 bdon metadata 主数据投影成 overlay 合并上去（以跟进新卡、新活动与 1.3.1 新表），' +

@@ -36,7 +36,7 @@
 
 内置档案：
 
-- `bdon.moe`（规范化布局，承担全部角色）：版本清单 `https://metadata.bdon.moe`、图片素材 `https://assets.bdon.moe`、游戏数据 `https://api.bdon.moe`、站点 `https://bdon.moe`、谱面效率数据 `https://storage.bdon.moe/moenotes/music-data/music-data.json`
+- `bdon.moe`（规范化布局，承担全部角色）：版本清单 `https://metadata.bdon.moe`、图片素材 `https://storage-next.bdon.moe/moenotes-assets/current/{zh-cn|zh-tw|ja-jp|en-us|ko-kr}/…`、游戏数据 `https://api.bdon.moe`、站点 `https://bdon.moe`、谱面效率数据 `https://storage-next.bdon.moe/moenotes-assets/current/music/zh-cn/music-data.json`（2026-12-27 起静态资源迁至 storage-next，旧 `assets.bdon.moe` / `storage.bdon.moe` 仅保留 14 天过渡）
 - `bdon.yatta.moe`（Project Yume 自制数据库，**只承担 master 表与图片**）：`Resources/en/Master/{表}.json`（35/35 张表，行/键与 bdon 一致；**表名大小写敏感** —— 曾把 `MasterEventPickUpCard` 写成 `…Pickup…` 导致一路 404，2026-10-11 修正）；图片按「去掉重复末段」规则换算（`…/x/x.webp → …/x.webp`，仅限已验证种类）；只有一份 `en` 数据集（四个区域都映射到它）；无 `current_version.json`，版本由站点页面标记合成（退化时用页面哈希）。公告/排行/玩家/谱面/效率数据没有对应，这些角色继续由 bdon 承担
 - `haneoka.org`（BanG Dream! Our Notes 数据库，`https://haneoka.org`，**承担 gameApi / site / musicData**）：
   公开文档 <https://docs.haneoka.org/zh-cn/>，OpenAPI `GET /api/v1/openapi.json`；全部匿名只读。

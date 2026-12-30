@@ -38,18 +38,22 @@ export const DATA_SOURCES: Readonly<Record<string, DataSourceProfile>> = {
     /**
      * moenotes / bdon.moe：规范化 URL 布局的基准源，也是恒定最终兜底。
      * 公开接口：rankd 游戏数据 `https://api.bdon.moe/api/v1/{server}/…`（活动/曲榜/积分榜）、
-     * master 表与版本 `https://metadata.bdon.moe`、素材 `https://assets.bdon.moe`、
-     * 谱面效率 `https://storage.bdon.moe/moenotes/music-data/music-data.json`。
+     * master 表与版本 `https://metadata.bdon.moe`、谱面效率 `.../current/music/zh-cn/music-data.json`。
+     *
+     * 静态资源自 2026-12-27 起统一迁到 `https://storage-next.bdon.moe/moenotes-assets/`
+     * （旧 `assets.bdon.moe` / `storage.bdon.moe` 只保留 14 天过渡）：
+     * 发布入口 `current/` 下分 `{zh-cn|zh-tw|ja-jp|en-us|ko-kr}/`（游戏图片，不再带区域段）、
+     * `chart-site/`（谱面站）、`music/{语言}/`（歌曲效率与组卡数据）。
      * 接入/扩展规范见 bot/doc/upstream.md。
      */
     'bdon.moe': {
         layout: 'bdon',
         roles: ['meta', 'asset', 'gameApi', 'site', 'musicData', 'chartSite'],
         metaBase: 'https://metadata.bdon.moe',
-        assetBase: 'https://assets.bdon.moe',
+        assetBase: 'https://storage-next.bdon.moe/moenotes-assets/current',
         gameApiBase: 'https://api.bdon.moe',
         moenotesSiteBase: 'https://bdon.moe',
-        musicDataUrl: 'https://storage.bdon.moe/moenotes/music-data/music-data.json'
+        musicDataUrl: 'https://storage-next.bdon.moe/moenotes-assets/current/music/zh-cn/music-data.json'
     },
     /**
      * Project Yume: BanG Dream! Our Notes 自制数据库(https://bdon.yatta.moe)。

@@ -59,7 +59,7 @@
 - **开发依赖**：`typescript` / `tsx` / `@types/node` / `@types/express`
 - **系统字体**（出图必需）：中文走 `Microsoft YaHei`，符号与 emoji 回退 `Segoe UI Symbol` / `Segoe UI Emoji`。**Linux 部署需自备中文字体**，否则出图中文异常
 - **数据库 API**：社区与榜线数据存储的服务（`database/` 项目，独占 MySQL/MongoDB 凭据）；本服务只依赖它的 HTTP 地址与令牌
-- **网络**：需能访问 `metadata.bdon.moe`、`assets.bdon.moe`、`api.bdon.moe`（公告/排行）、`storage.bdon.moe`（歌曲meta 的谱面效率数据）与 `bdon.moe`（账号查询与国旗图标）；选了 `haneoka.org` 作为数据源时还需能访问 `haneoka.org`
+- **网络**：需能访问 `metadata.bdon.moe`、`storage-next.bdon.moe`（素材/谱面站/歌曲meta 的谱面效率数据）、`api.bdon.moe`（公告/排行）与 `bdon.moe`（账号查询与国旗图标）；选了 `haneoka.org` 作为数据源时还需能访问 `haneoka.org`
 
 ### 部署步骤
 

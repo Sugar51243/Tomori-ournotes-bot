@@ -17,7 +17,7 @@ import SourceNote from '@/components/ui/SourceNote.vue';
 
 /**
  * 谱面区块的歌曲列表。数据直接来自上游主数据，不经过 bot。
- * 封面用 assets.bdon.moe 的直链 —— 那是公开素材域名，浏览器直接取即可。
+ * 封面用素材站(storage-next)的直链 —— 那是公开素材域名，浏览器直接取即可。
  */
 const route = useRoute();
 const router = useRouter();

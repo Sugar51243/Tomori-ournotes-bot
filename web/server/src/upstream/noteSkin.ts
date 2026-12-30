@@ -1,4 +1,4 @@
-import { getChartManifest, fetchChartSiteFile, isChartDifficulty, type ChartDifficulty } from './chartSource';
+import { getChartManifest, fetchChartSiteFile, parseChartSiteJson, isChartDifficulty, type ChartDifficulty } from './chartSource';
 import { AppError } from '../http/errors';
 import { logger, describeError } from '../logger';
 
@@ -142,7 +142,7 @@ async function loadNoteSkinPack(musicId: number, diff: ChartDifficulty): Promise
     let json: Record<string, unknown>;
     try {
         const raw = await fetchChartSiteFile(skinPart[1]);
-        json = JSON.parse(raw.body.toString('utf8')) as Record<string, unknown>;
+        json = parseChartSiteJson(raw.body) as Record<string, unknown>;
     } catch (e) {
         logger('noteSkin', `皮肤部件解析失败 ${musicId}/${diff}: ${describeError(e)}`, 'warn');
         return undefined;

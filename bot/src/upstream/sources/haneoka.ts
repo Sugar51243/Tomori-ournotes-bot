@@ -293,6 +293,112 @@ export function haneokaSongMetaToMusicData(data: Buffer): Buffer {
     return Buffer.from(JSON.stringify({ format: HANEOKA_MUSIC_DATA_FORMAT, power: 1, songs }));
 }
 
+// ---- 游戏公告(announcements) ----
+
+/**
+ * 公告分类数字 → bdon rankd 的字符串分类。
+ * haneoka 用游戏里的数字枚举(1 其它 / 2 活动 / 3 转蛋 / 4 促销活动 / 5 更新 / 6 维护 / 7 异常)。
+ */
+export const HANEKA_ANNOUNCEMENT_CATEGORY: Readonly<Record<number, string>> = {
+    1: 'OTHER',
+    2: 'EVENT',
+    3: 'GACHA',
+    4: 'CAMPAIGN',
+    5: 'UPDATE',
+    6: 'MAINTENANCE',
+    7: 'BUG'
+};
+
+/**
+ * bdon rankd 公告 URL 里的区域段 → haneoka 公告数据集的 server/locale。
+ * haneoka 只有 intl(合并港澳台/韩/国际，按 locale 取语言) 与 jp 两个公告库。
+ */
+const HANEKA_ANNOUNCEMENT_SERVER: Readonly<Record<string, { server: string; locale: string }>> = {
+    tw: { server: 'intl', locale: 'zh-Hant' },
+    jp: { server: 'jp', locale: 'ja' },
+    kr: { server: 'intl', locale: 'ko' },
+    en: { server: 'intl', locale: 'en' }
+};
+
+/** 公告正文里的站内相对地址(src/href/poster="/...")补成 haneoka 绝对地址 —— 配图是 `/api/v1/announcements/media/...` */
+function absolutizeHtmlUrls(html: string, baseUrl: string): string {
+    const base = trimSlash(baseUrl);
+    return html.replace(
+        /\b(src|href|poster)=(["'])(\/(?!\/)[^"']*)\2/gi,
+        (_m, attr: string, q: string, path: string) => `${attr}=${q}${base}${path}${q}`
+    );
+}
+
+interface HaneokaAnnouncement {
+    id?: unknown;
+    category?: unknown;
+    title?: unknown;
+    startAt?: unknown;
+    endAt?: unknown;
+    updatedAt?: unknown;
+    banner?: unknown;
+    html?: unknown;
+}
+
+/** 单条 haneoka 公告 → bdon rankd 形状(字段全是字符串; 时间保持 Unix 秒) */
+function haneokaAnnouncementToRankd(
+    raw: HaneokaAnnouncement,
+    profile: DataSourceProfile,
+    withBody: boolean
+): Record<string, unknown> | undefined {
+    if (!raw || typeof raw !== 'object' || raw.id === undefined || raw.id === null) return undefined;
+    const cat = num(raw.category);
+    const out: Record<string, unknown> = {
+        id: str(raw.id),
+        category: (cat !== undefined && HANEKA_ANNOUNCEMENT_CATEGORY[cat]) || 'OTHER',
+        title: str(raw.title),
+        startAt: str(raw.startAt),
+        endAt: str(raw.endAt),
+        lastUpdatedAt: str(raw.updatedAt)
+    };
+    if (typeof raw.banner === 'string' && raw.banner) {
+        try {
+            out.bannerUrl = new URL(raw.banner, `${trimSlash(profile.gameApiBase)}/`).href;
+        } catch {
+            /* 相对路径解析失败就不要横幅 */
+        }
+    }
+    if (withBody && typeof raw.html === 'string') out.body = absolutizeHtmlUrls(raw.html, profile.gameApiBase);
+    return out;
+}
+
+/** haneoka 公告列表 → bdon `{ announcements: [...] }` */
+export function haneokaAnnouncementListToRankd(data: Buffer, profile: DataSourceProfile): Buffer {
+    const body = JSON.parse(data.toString('utf8')) as { available?: unknown; announcements?: unknown };
+    if (body.available === false || !Array.isArray(body.announcements)) {
+        throw new Error('haneoka: no announcements list');
+    }
+    const announcements = (body.announcements as HaneokaAnnouncement[])
+        .map(a => haneokaAnnouncementToRankd(a, profile, false))
+        .filter((a): a is Record<string, unknown> => !!a);
+    return Buffer.from(JSON.stringify({ announcements }));
+}
+
+/** haneoka 公告详情 → bdon `{ announcement: {...} }` */
+export function haneokaAnnouncementDetailToRankd(data: Buffer, profile: DataSourceProfile): Buffer {
+    const raw = JSON.parse(data.toString('utf8')) as HaneokaAnnouncement;
+    const item = haneokaAnnouncementToRankd(raw, profile, true);
+    if (!item) throw new Error('haneoka: no announcement detail');
+    return Buffer.from(JSON.stringify({ announcement: item }));
+}
+
+/** 公告响应头/字段里的抓取时间(ISO 字符串) → 毫秒 */
+export function haneokaAnnouncementUpstreamAt(data: Buffer): number | undefined {
+    try {
+        const fetchedAt = (JSON.parse(data.toString('utf8')) as { fetchedAt?: unknown }).fetchedAt;
+        if (typeof fetchedAt !== 'string' || !fetchedAt) return undefined;
+        const ms = Date.parse(fetchedAt);
+        return Number.isFinite(ms) ? ms : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 // ---- URL 翻译 ----
 
 /** 规范化 bdon 布局 URL → haneoka 取数计划; undefined = 该源不参与这个请求 */
@@ -320,6 +426,29 @@ export function haneokaFetchPlan(canonicalUrl: string, role: SourceRole, profile
         const [api, v1, region, ...rest] = segments;
         if (api !== 'api' || v1 !== 'v1' || region === undefined || !RELEASE_REGIONS.includes(region)) return undefined;
         const base = `${trimSlash(profile.gameApiBase)}/api/v1/game/records/${region}`;
+
+        // 游戏公告: /api/v1/{region}/announcements[/{id}] → haneoka /api/v1/announcements[/{id}]?server=&locale=
+        if (rest[0] === 'announcements') {
+            const loc = HANEKA_ANNOUNCEMENT_SERVER[region];
+            if (!loc) return undefined;
+            const qs = `server=${loc.server}&locale=${encodeURIComponent(loc.locale)}`;
+            const root = `${trimSlash(profile.gameApiBase)}/api/v1/announcements`;
+            if (rest.length === 1) {
+                return {
+                    url: `${root}?${qs}`,
+                    transform: (d: Buffer) => haneokaAnnouncementListToRankd(d, profile),
+                    deriveUpstreamAt: haneokaAnnouncementUpstreamAt
+                };
+            }
+            if (rest.length === 2 && /^\d+$/.test(rest[1] ?? '')) {
+                return {
+                    url: `${root}/${rest[1]}?${qs}`,
+                    transform: (d: Buffer) => haneokaAnnouncementDetailToRankd(d, profile),
+                    deriveUpstreamAt: haneokaAnnouncementUpstreamAt
+                };
+            }
+            return undefined;
+        }
 
         if (rest[0] === 'events' && rest[1] === 'current' && rest.length === 2) {
             return { url: `${base}/events/current`, transform: (d: Buffer) => haneokaEventToRankd(d) };

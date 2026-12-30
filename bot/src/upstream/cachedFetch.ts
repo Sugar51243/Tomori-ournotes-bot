@@ -14,6 +14,15 @@ export interface CachedFetchOptions {
      * 变更检测必须用它 —— 否则 TTL 内的轮询会一直读到同一份缓存, 永远发现不了更新。
      */
     forceRefresh?: boolean;
+    /** 单次网络尝试的重试次数(不传 = config.httpRetries); 回退链给每个源 0 次, 失败直接换下一个源 */
+    retries?: number;
+    /** 单次网络尝试的超时毫秒数(不传 = config.httpTimeoutMs) */
+    timeoutMs?: number;
+    /**
+     * 只读本地快照(不发起网络、也不看 TTL), 没有则返回 undefined。
+     * 回退链在所有网络源都失败之后用它取「本地快照」兜底。
+     */
+    staleOnly?: boolean;
 }
 
 export interface FetchedBuffer {
@@ -41,13 +50,17 @@ export interface FetchedBuffer {
 export function cachedFetch(url: string, options: CachedFetchOptions): Promise<FetchedBuffer | undefined> {
     return diskCache.singleFlight(options.key, async () => {
         const cached = await diskCache.read(options.key);
+        if (options.staleOnly) {
+            return cached ? { data: cached.data, source: 'stale' as const, etag: cached.etag } : undefined;
+        }
         if (!options.forceRefresh && cached && diskCache.isFresh(cached, options.ttlS)) {
             return { data: cached.data, source: 'hit' as const, etag: cached.etag };
         }
         try {
             const headers: Record<string, string> = {};
             if (cached?.etag && options.revalidate) headers['If-None-Match'] = cached.etag;
-            const res = await http.requestFull(url, { headers });
+            const axiosOpts = options.timeoutMs !== undefined ? { headers, timeout: options.timeoutMs } : { headers };
+            const res = await http.requestFull(url, axiosOpts, options.retries);
             if (res.status === 304 && cached) {
                 await diskCache.touch(options.key);
                 return { data: cached.data, source: 'revalidated' as const, etag: cached.etag };

@@ -52,6 +52,8 @@ export const deckDataLoading = computed(() => pendingCount.value > 0);
 /** 正在请求的数据名字（全局后台任务提示里展示：正在请求：主数据、谱面效率表…） */
 const loadingLabels = new Map<string, number>();
 let dataTask: BackgroundTaskHandle | null = null;
+/** 本轮连续活动里已完成的请求数 —— 配合 pendingCount 给进度条一个「已完成/总数」的近似 */
+let finishedCount = 0;
 
 function labelOf(key: string): string {
     if (key === 'chart-efficiency') return '谱面效率表';
@@ -65,11 +67,16 @@ function refreshDataTask(): void {
     if (pendingCount.value > 0) {
         const names = [...new Set([...loadingLabels.keys()].map(labelOf))].join('、');
         const detail = names ? `正在请求：${names}（不影响继续操作页面）` : '正在请求组卡所需数据…';
-        if (dataTask) dataTask.update({ detail });
-        else dataTask = beginBackgroundTask('组卡数据后台准备中', { kind: 'data', detail });
+        // 至少完成一项后才给确定百分比；刚发起时用不确定进度条，避免 0% 看着像卡住
+        const progress = finishedCount > 0
+            ? Math.min(100, Math.round((finishedCount / (finishedCount + pendingCount.value)) * 100))
+            : null;
+        if (dataTask) dataTask.update({ detail, progress });
+        else dataTask = beginBackgroundTask('组卡数据后台准备中', { kind: 'data', detail, progress });
     } else if (dataTask) {
         dataTask.done();
         dataTask = null;
+        finishedCount = 0;
     }
 }
 
@@ -80,6 +87,7 @@ function track(labelKey: string, task: Promise<unknown>): Promise<unknown> {
     refreshDataTask();
     return task.finally(() => {
         pendingCount.value--;
+        finishedCount++;
         const left = (loadingLabels.get(labelKey) ?? 1) - 1;
         if (left <= 0) loadingLabels.delete(labelKey);
         else loadingLabels.set(labelKey, left);

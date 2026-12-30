@@ -246,8 +246,8 @@ chartRouter.get(
     '/site/:musicId/:difficulty/assets/:file',
     h(async (req, res) => {
         const file = String(req.params.file);
-        // 资源是内容寻址的：必须是「sha + 扩展名」
-        if (!/^[a-f0-9]{32,128}(\.[A-Za-z0-9]{1,8})?$/.test(file)) {
+        // 资源是内容寻址的：必须是「sha + 扩展名」（gz 预压缩资源形如 <sha>.json.gz，允许两段扩展名）
+        if (!/^[a-f0-9]{32,128}(\.[A-Za-z0-9]{1,8}){0,2}$/.test(file)) {
             throw AppError.notFound('资源名不合法');
         }
         const out = await fetchChartSiteFile(`assets/${file}`);

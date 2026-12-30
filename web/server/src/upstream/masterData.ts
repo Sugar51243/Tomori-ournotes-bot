@@ -558,10 +558,10 @@ export async function getSong(server: Server, musicId: number): Promise<SongSumm
     return (await songIndex(server)).byId.get(musicId);
 }
 
-/** 歌曲封面图地址（直接给浏览器用；assets 域名是公开的） */
+/** 歌曲封面图地址（直接给浏览器用；素材站是公开的、带 CORS）。新素材站按语言别名分目录，不再带区域段 */
 export function jacketUrl(server: Server, jacketAssetName: string): string {
-    const locale = server === 'tw' ? 'zh-Hans' : server === 'jp' ? 'ja' : server === 'kr' ? 'ko' : 'en';
-    return `${config.assetBase}/${server}/${locale}/Image/Jacket/${encodeURIComponent(jacketAssetName)}/${encodeURIComponent(jacketAssetName)}.webp`;
+    const lang = server === 'tw' ? 'zh-cn' : server === 'jp' ? 'ja-jp' : server === 'kr' ? 'ko-kr' : 'en-us';
+    return `${config.assetBase}/${lang}/Image/Jacket/${encodeURIComponent(jacketAssetName)}/${encodeURIComponent(jacketAssetName)}.webp`;
 }
 
 /** 难度 id ↔ 键名 */

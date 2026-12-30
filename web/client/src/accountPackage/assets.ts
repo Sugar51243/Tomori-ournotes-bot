@@ -8,23 +8,34 @@ import type { ServerKey } from '@/types/api';
  * 那边已经在真实 CDN 上验证过每一条（包括「每个路径段的末段要重复一次当文件名」这个坑）。
  * 改这里之前先去看那边，别凭直觉改。
  *
- * 形状: {assetBase}/{assetRegion}/{locale}/{路径}/{末段}/{末段}.webp
+ * 形状: {assetBase}/{语言别名}/{路径}/{末段}/{末段}.webp
+ * (2026-12-27 起素材站迁到 storage-next 的 moenotes-assets/current/，旧站是
+ *  {assetBase}/{assetRegion}/{locale}/...，现在只按 5 个语言别名分目录)
  */
 
-/** 素材 CDN 的区域段与可用语言目录 —— 与 bot 的 ServerProfile 同源 */
-const ASSET_PROFILE: Record<ServerKey, { region: string; locales: string[]; defaultLocale: string }> = {
+/** 素材站可用语言目录 —— 与 bot 的 ServerProfile 同源 */
+const ASSET_PROFILE: Record<ServerKey, { locales: string[]; defaultLocale: string }> = {
     // 港澳台服：简中优先（用户指定），繁中退居其后
-    tw: { region: 'tw', locales: ['zh-Hans', 'zh-Hant', 'ja', 'en', 'ko'], defaultLocale: 'zh-Hans' },
-    // 日服素材只有日文目录：assets.bdon.moe/jp/zh-Hans/... 实测一律 404
-    jp: { region: 'jp', locales: ['ja'], defaultLocale: 'ja' },
-    kr: { region: 'kr', locales: ['ko'], defaultLocale: 'ko' },
-    en: { region: 'en', locales: ['en'], defaultLocale: 'en' },
+    tw: { locales: ['zh-Hans', 'zh-Hant', 'ja', 'en', 'ko'], defaultLocale: 'zh-Hans' },
+    // 日服素材只有日文目录：素材站/jp/zh-Hans/... 实测一律 404
+    jp: { locales: ['ja'], defaultLocale: 'ja' },
+    kr: { locales: ['ko'], defaultLocale: 'ko' },
+    en: { locales: ['en'], defaultLocale: 'en' },
 };
 
-function localeFor(server: ServerKey, locale?: string): string {
+/** 内部 locale 名（zh-Hans / ja / ...）→ 新素材站的语言目录别名 */
+const LANG_ALIAS: Readonly<Record<string, string>> = {
+    'zh-Hans': 'zh-cn',
+    'zh-Hant': 'zh-tw',
+    ja: 'ja-jp',
+    en: 'en-us',
+    ko: 'ko-kr',
+};
+
+function aliasFor(server: ServerKey, locale?: string): string {
     const p = ASSET_PROFILE[server];
-    if (locale && p.locales.includes(locale)) return locale;
-    return p.defaultLocale;
+    const loc = locale && p.locales.includes(locale) ? locale : p.defaultLocale;
+    return LANG_ALIAS[loc] ?? loc;
 }
 
 /** 把路径按段编码后拼起来 —— 路径里不会有用户输入，但素材名带空格/特殊字符时得转义 */
@@ -38,7 +49,7 @@ function joinPath(path: string): string {
 
 /** 通用资源 URL；path 形如 "MemberCard/123/member_thumbnail/member_thumbnail.webp" */
 export function assetUrl(server: ServerKey, path: string, locale?: string): string {
-    return `${ASSET_BASE}/${ASSET_PROFILE[server].region}/${localeFor(server, locale)}/${joinPath(path)}`;
+    return `${ASSET_BASE}/${aliasFor(server, locale)}/${joinPath(path)}`;
 }
 
 /** 成员卡缩略图。注意用的是**卡片 id**，不是 assetID */

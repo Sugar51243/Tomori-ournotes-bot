@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
-import { backgroundTasks } from '@/stores/backgroundTasks';
+import { backgroundTasks, type BackgroundTask } from '@/stores/backgroundTasks';
 import { getPendingRequestCount, subscribePendingRequests } from '@/utils/activity';
 import { useUiStore } from '@/stores/ui';
 import { useMusicPlayerStore } from '@/stores/musicPlayer';
@@ -10,14 +10,36 @@ import { useMusicPlayerStore } from '@/stores/musicPlayer';
  * 全局「后台处理中」提示。
  *
  * 显示两件事：
- *  1. 显式登记的后台任务（`beginBackgroundTask`）：标题、当前步骤、进度、取消按钮；
+ *  1. 显式登记的后台任务（`beginBackgroundTask`）：标题、当前步骤、进度条、取消按钮；
  *  2. 在途 HTTP 请求（`api/http.ts` 自动计数）—— 延迟 ~180ms 才显示，避免快速请求闪一下。
+ *
+ * 统一用进度条表达「还在跑」：有明确进度就画确定长度，没有就画不确定进度条（滑动）。
+ * 整个提示可收起成右下角/左下角的小胶囊，点一下再展开；收起状态记在 localStorage。
  *
  * 它只是**提示**：不遮罩、不拦点击、禁用不了任何东西；后台任务本身都不锁前景操作。
  */
 
+const COLLAPSED_KEY = 'tomori-task-panel-collapsed';
+
+function readCollapsed(): boolean {
+    try {
+        return localStorage.getItem(COLLAPSED_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
 const ui = useUiStore();
 const musicPlayer = useMusicPlayerStore();
+
+const collapsed = ref(readCollapsed());
+watch(collapsed, v => {
+    try {
+        localStorage.setItem(COLLAPSED_KEY, v ? '1' : '0');
+    } catch {
+        /* 隐私模式下写不了, 忽略 */
+    }
+});
 
 const pendingRequests = ref(getPendingRequestCount());
 const showRequests = ref(false);
@@ -44,21 +66,21 @@ function syncRequestVisibility(): void {
 
 const hasAnything = computed(() => backgroundTasks.value.length > 0 || showRequests.value);
 
-/** 每 500ms 刷新一次耗时显示（只在面板可见时跑） */
+/** 每 500ms 刷新一次耗时显示（只在面板展开且可见时跑） */
 const now = ref(Date.now());
 let ticker: number | null = null;
 function syncTicker(): void {
-    if (hasAnything.value && ticker === null) {
+    if (hasAnything.value && !collapsed.value && ticker === null) {
         now.value = Date.now();
         ticker = window.setInterval(() => {
             now.value = Date.now();
         }, 500);
-    } else if (!hasAnything.value && ticker !== null) {
+    } else if ((!hasAnything.value || collapsed.value) && ticker !== null) {
         window.clearInterval(ticker);
         ticker = null;
     }
 }
-watch(hasAnything, syncTicker);
+watch([hasAnything, collapsed], syncTicker);
 
 onMounted(() => {
     pendingRequests.value = getPendingRequestCount();
@@ -97,33 +119,86 @@ function elapsedText(startedAt: number): string {
 function clampPercent(v: number): number {
     return Math.max(0, Math.min(100, v));
 }
+
+/** 行尾时间：有确定进度时带上百分比 */
+function taskTimeText(task: BackgroundTask): string {
+    const elapsed = elapsedText(task.startedAt);
+    return task.progress === null ? elapsed : `${Math.round(clampPercent(task.progress))}% · ${elapsed}`;
+}
+
+/** 收起成胶囊时：只有唯一任务有确定进度才显示百分比 */
+const pillProgress = computed<number | null>(() => {
+    const tasks = backgroundTasks.value;
+    return tasks.length === 1 && tasks[0].progress !== null ? clampPercent(tasks[0].progress) : null;
+});
+
+const pillLabel = computed(() => {
+    const tasks = backgroundTasks.value;
+    if (tasks.length === 1 && tasks[0].progress !== null) return `处理中 ${Math.round(clampPercent(tasks[0].progress))}%`;
+    return tasks.length > 1 ? `处理中 ${tasks.length} 项` : '处理中';
+});
 </script>
 
 <template>
     <Transition name="task-panel">
-        <div v-if="hasAnything" class="task-panel" :style="panelStyle" role="status" aria-live="polite">
+        <div v-if="hasAnything && !collapsed" class="task-panel" :style="panelStyle" role="status" aria-live="polite">
+            <div class="panel-head">
+                <span class="panel-title">后台处理中</span>
+                <span class="xs muted">页面仍可正常操作</span>
+                <button type="button" class="panel-toggle xs" aria-label="收起后台任务" @click="collapsed = true">
+                    收起
+                </button>
+            </div>
+
             <div v-for="task in backgroundTasks" :key="task.id" class="task-item">
-                <span class="ring" aria-hidden="true" />
-                <div class="task-body">
-                    <div class="task-title">{{ task.title }}</div>
-                    <div v-if="task.detail" class="task-detail xs">{{ task.detail }}</div>
-                    <div v-if="task.progress !== null" class="task-progress" role="progressbar" :aria-valuenow="Math.round(task.progress)" aria-valuemin="0" aria-valuemax="100">
-                        <span :style="{ width: `${clampPercent(task.progress)}%` }" />
-                    </div>
+                <div class="task-head">
+                    <span class="task-title">{{ task.title }}</span>
+                    <span class="task-time xs muted">{{ taskTimeText(task) }}</span>
+                    <BaseButton v-if="task.cancel" size="sm" variant="ghost" @click="task.cancel?.()">
+                        {{ task.cancelLabel || '取消' }}
+                    </BaseButton>
                 </div>
-                <span class="task-time xs muted">{{ elapsedText(task.startedAt) }}</span>
-                <BaseButton v-if="task.cancel" size="sm" variant="ghost" @click="task.cancel?.()">
-                    {{ task.cancelLabel || '取消' }}
-                </BaseButton>
+                <div v-if="task.detail" class="task-detail xs">{{ task.detail }}</div>
+                <div
+                    class="task-progress"
+                    :class="{ indeterminate: task.progress === null }"
+                    role="progressbar"
+                    :aria-label="task.title"
+                    :aria-valuenow="task.progress === null ? undefined : Math.round(clampPercent(task.progress))"
+                    :aria-valuemin="task.progress === null ? undefined : 0"
+                    :aria-valuemax="task.progress === null ? undefined : 100"
+                >
+                    <span v-if="task.progress !== null" :style="{ width: `${clampPercent(task.progress)}%` }" />
+                    <span v-else class="indeterminate-bar" />
+                </div>
             </div>
 
-            <div v-if="showRequests" class="task-item request-row">
-                <span class="ring small" aria-hidden="true" />
-                <span class="task-detail xs">正在请求数据…{{ pendingRequests > 1 ? `（${pendingRequests} 个请求）` : '' }}</span>
+            <div v-if="showRequests" class="task-item">
+                <div class="task-head">
+                    <span class="task-title">正在请求数据{{ pendingRequests > 1 ? `（${pendingRequests} 个）` : '' }}</span>
+                </div>
+                <div class="task-progress indeterminate" role="progressbar" aria-label="正在请求数据">
+                    <span class="indeterminate-bar" />
+                </div>
             </div>
-
-            <p class="panel-hint xs muted">后台处理中，页面仍可正常操作</p>
         </div>
+    </Transition>
+
+    <Transition name="task-panel">
+        <button
+            v-if="hasAnything && collapsed"
+            type="button"
+            class="task-pill"
+            :style="panelStyle"
+            aria-label="展开后台任务"
+            @click="collapsed = false"
+        >
+            <span class="pill-progress" :class="{ indeterminate: pillProgress === null }" aria-hidden="true">
+                <span v-if="pillProgress !== null" :style="{ width: `${pillProgress}%` }" />
+                <span v-else class="indeterminate-bar" />
+            </span>
+            <span class="pill-text xs">{{ pillLabel }}</span>
+        </button>
     </Transition>
 </template>
 
@@ -144,47 +219,116 @@ function clampPercent(v: number): number {
     box-shadow: var(--shadow-lg);
     backdrop-filter: blur(8px);
 }
+
+.panel-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding-bottom: var(--space-1);
+    border-bottom: 1px dashed var(--border-subtle);
+}
+.panel-title { font-size: var(--text-sm); font-weight: 600; color: var(--text); line-height: 1.4; }
+.panel-toggle {
+    margin-left: auto;
+    flex: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
+    padding: 2px 4px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    line-height: 1.4;
+}
+.panel-toggle:hover { color: var(--text); background: var(--bg-hover); }
+
 .task-item {
     display: flex;
-    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.task-head {
+    display: flex;
+    align-items: center;
     gap: var(--space-2);
     min-width: 0;
 }
-.task-body { flex: 1; min-width: 0; }
-.task-title { font-size: var(--text-sm); font-weight: 600; color: var(--text); line-height: 1.4; }
+.task-title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
 .task-detail { color: var(--text-dim); line-height: 1.5; word-break: break-word; }
-.task-time { flex: none; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.request-row { align-items: center; gap: var(--space-2); }
+.task-time { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
+.task-progress,
+.pill-progress {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--bg-elev-3);
+}
 .task-progress {
     margin-top: 4px;
     height: 4px;
-    border-radius: var(--radius-pill);
-    background: var(--bg-elev-3);
-    overflow: hidden;
 }
-.task-progress > span {
+.task-progress > span:not(.indeterminate-bar),
+.pill-progress > span:not(.indeterminate-bar) {
     display: block;
     height: 100%;
     border-radius: inherit;
     background: var(--accent);
     transition: width 200ms ease;
 }
-
-.ring {
-    flex: none;
-    width: 15px;
-    height: 15px;
-    margin-top: 3px;
-    border: 2px solid var(--border-strong);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
+.indeterminate-bar {
+    display: block;
+    height: 100%;
+    width: 40%;
+    border-radius: inherit;
+    background: var(--accent);
+    animation: task-indeterminate 1.3s ease-in-out infinite;
 }
-.ring.small { width: 12px; height: 12px; margin-top: 0; }
-.panel-hint { padding-top: 2px; border-top: 1px dashed var(--border-subtle); }
+@keyframes task-indeterminate {
+    from { transform: translateX(-110%); }
+    to { transform: translateX(280%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .indeterminate-bar { animation-duration: 3.5s; }
+}
 
-@keyframes spin { to { transform: rotate(360deg); } }
+/* 收起后的胶囊：一条迷你进度条 + 一句状态，点一下重新展开 */
+.task-pill {
+    position: fixed;
+    z-index: 38;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: 32px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-strong);
+    background: color-mix(in srgb, var(--bg-elev-2) 94%, transparent);
+    color: var(--text-dim);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+.task-pill:hover {
+    background: var(--bg-elev-3);
+    color: var(--text);
+    border-color: var(--accent);
+}
+.pill-progress {
+    flex: none;
+    width: 30px;
+    height: 4px;
+}
+.pill-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .task-panel-enter-active,
 .task-panel-leave-active { transition: opacity 180ms ease, transform 180ms ease; }

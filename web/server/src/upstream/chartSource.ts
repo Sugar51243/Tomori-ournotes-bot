@@ -1,6 +1,7 @@
 import { keepAliveFetch } from '../http/keepAliveFetch';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { config } from '../config';
 import { logger, describeError } from '../logger';
 import { AppError } from '../http/errors';
@@ -31,6 +32,10 @@ export function difficultyIdOf(d: ChartDifficulty): number {
 interface ManifestFile {
     asset: string;
     size?: number;
+    /** gz 预压缩时实际存储的字节数(与解压后的 size 相对) */
+    stored?: number;
+    /** multipart 部件: [键名, 资源路径, 解压后字节数, gz 压缩字节数(仅预压缩部件)] */
+    parts?: Array<[string, string, number?, number?]>;
 }
 
 export interface ChartManifest {
@@ -118,11 +123,25 @@ function cacheFileFor(logicalPath: string): string {
     return logicalPath.replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
+/** gzip 魔数(1f 8b): 上游预压缩的资源按内容识别, 不依赖扩展名 */
+function isGzip(buf: Buffer): boolean {
+    return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+}
+
+/**
+ * 解析 chart-site 资源的 JSON。2026-12 起上游把大部件存成 `assets/<sha>.json.gz`，
+ * 按 `application/x-gzip` 原样下发、**没有** Content-Encoding（fetch 不会自动解压），
+ * 所以这里按 gzip 魔数判断后自己解。`fetchChartSiteFile` 的调用方要解析 JSON 时也用它。
+ */
+export function parseChartSiteJson(body: Buffer): unknown {
+    return JSON.parse((isGzip(body) ? gunzipSync(body) : body).toString('utf8'));
+}
+
 async function fetchJsonOnce(url: string, timeoutMs: number): Promise<unknown> {
     const res = await keepAliveFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (res.status === 404) return undefined;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
+    return parseChartSiteJson(Buffer.from(await res.arrayBuffer()));
 }
 
 /** 拉一份资源；内存/磁盘都没命中才走网络（并发请求同一份资源时共用一次下载） */
@@ -254,11 +273,11 @@ async function loadChartNotes(key: string, musicId: number, difficulty: ChartDif
 
     // 谱面本体在清单里的那一条（逻辑路径形如 score/0001_03.notes.json）
     const entry = Object.entries(manifest.files ?? {}).find(([k]) => k.endsWith('.notes.json'))?.[1] as
-        | { asset?: string; parts?: Array<[string, string, number?]> }
+        | { asset?: string; parts?: Array<[string, string, number?, number?]> }
         | undefined;
 
     /** parts 形式：每个分片是一个顶层键的值，拼成 `{键: 值}` 就是完整谱面 */
-    const assembleParts = async (parts: Array<[string, string, number?]>): Promise<unknown> => {
+    const assembleParts = async (parts: Array<[string, string, number?, number?]>): Promise<unknown> => {
         const out: Record<string, unknown> = {};
         const results = await Promise.all(
             parts.map(async ([partKey, partPath]) => [partKey, await fetchAsset(partPath, dir, timeout)] as const)
@@ -270,7 +289,7 @@ async function loadChartNotes(key: string, musicId: number, difficulty: ChartDif
     const topParts = (manifest as { parts?: unknown }).parts;
     if (Array.isArray(topParts) && topParts.length) {
         // 形态一：multipart 挂在清单顶层（早期打包）
-        assembled = await assembleParts(topParts as Array<[string, string, number]>);
+        assembled = await assembleParts(topParts as Array<[string, string, number?, number?]>);
     } else if (Array.isArray(entry?.parts) && entry.parts.length) {
         // 形态二：multipart 挂在 files 的条目里（現在多數谱面是这种）——
         // 注意：**不能**只找 entry.asset，否则这类谱面会直接报"找不到谱面数据"
@@ -481,6 +500,7 @@ function mimeOf(assetPath: string): string {
     if (ext === 'webp') return 'image/webp';
     if (ext === 'flac') return 'audio/flac';
     if (ext === 'json') return 'application/json';
+    if (ext === 'gz') return 'application/gzip';
     if (ext === 'glsl') return 'text/plain';
     return 'application/octet-stream';
 }
